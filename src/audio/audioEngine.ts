@@ -254,7 +254,7 @@ export class AudioEngine {
   }
 
   /**
-   * Returns current musical playback time in ms, compensated by userOffsetMs.
+   * Returns current musical playback time in ms, compensated by hardware output latency and userOffsetMs.
    * Positive userOffsetMs delays note timing (useful for Bluetooth speaker latency).
    */
   getSongTimeMs(userOffsetMs = 0): number {
@@ -262,7 +262,9 @@ export class AudioEngine {
     if (!this.playing && this.pausedSongMs !== null) {
       return this.pausedSongMs - userOffsetMs;
     }
-    return (this.ctx.currentTime - this.songZeroCtxTime) * 1000 - userOffsetMs;
+    const rawLatencySec = (this.ctx.baseLatency ?? 0) + (this.ctx.outputLatency ?? 0);
+    const hwLatencyMs = Math.max(0, Math.min(250, rawLatencySec * 1000));
+    return (this.ctx.currentTime - this.songZeroCtxTime) * 1000 - hwLatencyMs - userOffsetMs;
   }
 
   /** Converts a song-relative timestamp (ms) into Web Audio context time (seconds). */

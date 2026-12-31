@@ -192,7 +192,7 @@ export async function renderSynthTrack(
     filter.frequency.exponentialRampToValueAtTime(1800, t + dur);
 
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.17 * level, t + 0.008);
+    gain.gain.linearRampToValueAtTime(0.19 * level, t + 0.003);
     gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
     panner.pan.value = panVal;

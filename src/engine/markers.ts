@@ -30,7 +30,8 @@ export function drawMarker(
   const cx = x + size / 2;
   const cy = y + size / 2;
   const clamped = Math.max(0, Math.min(1.32, progress));
-  const peakProximity = Math.max(0, 1 - Math.abs(1 - clamped) * 3.6);
+  // Keep golden peak lock-in tightly focused inside the ±42ms PERFECT hit window!
+  const peakProximity = Math.max(0, 1 - Math.abs(1 - clamped) * 9.5);
   const fadeAlpha =
     clamped < 0.1
       ? clamped / 0.1
@@ -79,8 +80,9 @@ function drawCyberIrisShutterMarker(
   peak: number,
 ): void {
   const approach = Math.min(1, p);
-  const close = 1 - Math.pow(1 - approach, 1.85);
-  const isPeak = peak > 0.32;
+  // Linear predictable iris closing so eyes lock effortlessly onto the exact beat impact
+  const close = approach;
+  const isPeak = peak > 0.28;
 
   // Translucent neon backdrop tint inside keycap
   const bgGrad = ctx.createRadialGradient(cx, cy, size * 0.04, cx, cy, size * 0.56);
@@ -170,8 +172,8 @@ function drawHolographicRippleMarker(
   peak: number,
 ): void {
   const approach = Math.min(1, p);
-  const ease = 1 - Math.pow(1 - approach, 2.0);
-  const isPeak = peak > 0.34;
+  const ease = approach;
+  const isPeak = peak > 0.28;
   const mainColor = isPeak ? '#ffe074' : '#00f0ff';
   const subColor = isPeak ? '#ffffff' : '#6cf7ff';
 

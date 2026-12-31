@@ -7,33 +7,49 @@ export interface BuiltInSongEntry {
 }
 
 /**
- * Generates authentic jubeat 4x4 geometric patterns aligned cleanly to song bars & beats.
- * Uses musical phrases (squares, sweeps, diamonds, mirrors, chords) scaled by difficulty.
+ * Generates authentic jubeat 4x4 geometric patterns locked 1:1 to each track's
+ * ACTUAL synth drums (kick/snare), melody notes (melodyA/melodyB), bassline, and swing timing.
+ * Zero phantom notes on silent rests!
  */
-function buildStructuredCharts(
-  bpm: number,
-  bars: number,
+function buildRecipeSyncedCharts(
+  recipe: SynthTrackRecipe,
   levels: Record<Difficulty, number>,
   seed: number,
 ): Record<Difficulty, Chart> {
-  const beatMs = 60000 / bpm;
+  const beatMs = 60000 / recipe.bpm;
   const stepMs = beatMs / 4;
 
-  // Classic recognizable 4x4 jubeat shapes
+  // Recognizable ergonomic 4x4 jubeat shapes
   const phrases: number[][] = [
+    [5, 6, 10, 9], // center box
+    [1, 2, 6, 5], // upper box
+    [9, 10, 14, 13], // lower box
     [0, 1, 2, 3], // top sweep
     [12, 13, 14, 15], // bottom sweep
+    [4, 5, 6, 7], // mid-top sweep
+    [8, 9, 10, 11], // mid-bot sweep
     [0, 5, 10, 15], // main diagonal
     [3, 6, 9, 12], // counter diagonal
-    [5, 6, 10, 9], // center square clockwise
-    [1, 2, 6, 5], // upper-mid box
-    [4, 8, 9, 5], // left box
-    [7, 11, 10, 6], // right box
-    [0, 4, 8, 12], // left column
-    [3, 7, 11, 15], // right column
-    [1, 4, 9, 14], // knight zig-zag
-    [2, 7, 10, 13], // mirror zig-zag
+    [1, 4, 9, 14], // knight cascade
+    [2, 7, 10, 13], // mirror cascade
+    [0, 4, 8, 12], // left rail
+    [3, 7, 11, 15], // right rail
   ];
+
+  const isKickStep = (step: number, isChorus: boolean, isBreakdown: boolean): boolean => {
+    if (recipe.drumStyle === 'trance') return !isBreakdown && step % 4 === 0;
+    if (recipe.drumStyle === 'euro') return step % 4 === 0;
+    if (recipe.drumStyle === 'electro') {
+      return step === 0 || step === 4 || step === 8 || step === 12 || (isChorus && step === 14);
+    }
+    // pop
+    return step === 0 || step === 6 || step === 8 || (isChorus && step === 12);
+  };
+
+  const isSnareStep = (step: number, isIntro: boolean): boolean => {
+    if (isIntro) return false;
+    return step === 4 || step === 12;
+  };
 
   const makeChart = (difficulty: Difficulty): Chart => {
     const notes: Note[] = [];
@@ -44,56 +60,66 @@ function buildStructuredCharts(
       return s / 0xffffffff;
     };
 
-    // Start notes at bar 1 beat 0 so player gets a crisp 1-bar intro groove
+    // Start at bar 1 beat 0 so player gets a crisp 4-beat intro groove
     const startBar = 1;
-    const endBar = bars - 1;
+    const endBar = recipe.bars - 2; // Outro bars have no drums/bass
 
     for (let bar = startBar; bar < endBar; bar++) {
       const barStartMs = bar * 4 * beatMs;
-      const isChorus = (bar >= 12 && bar < 20) || (bar >= 24 && bar < endBar - 1);
+      const isIntro = bar < 4;
       const isBreakdown = bar >= 20 && bar < 24;
+      const isChorus = (bar >= 12 && bar < 20) || (bar >= 24 && bar < endBar);
+      const activeMelody = isChorus || bar % 4 === 3 ? recipe.melodyB : recipe.melodyA;
 
       const phraseA = phrases[Math.floor(rand() * phrases.length)];
       const phraseB = phrases[Math.floor(rand() * phrases.length)];
+      let hitIdx = 0;
 
-      // Choose active 16th-note steps based on difficulty & musical section
-      let steps: number[];
-      if (difficulty === 'BSC') {
-        steps = isChorus ? [0, 4, 8, 12] : isBreakdown ? [0, 8] : [0, 4, 8, 12];
-      } else if (difficulty === 'ADV') {
-        steps = isChorus
-          ? [0, 2, 4, 6, 8, 10, 12, 14]
-          : isBreakdown
-            ? [0, 4, 8, 12]
-            : [0, 4, 6, 8, 12, 14];
-      } else {
-        // EXT: upbeat 16th bursts on chorus, syncopated 8ths/16ths on verse
-        if (isChorus) {
-          steps = [0, 2, 3, 4, 6, 8, 10, 11, 12, 14, 15];
-        } else if (isBreakdown) {
-          steps = [0, 3, 6, 8, 11, 14];
+      for (let step = 0; step < 16; step++) {
+        const hasMelody = activeMelody[step] !== null && (!isIntro || bar >= 2);
+        const hasKick = isKickStep(step, isChorus, isBreakdown);
+        const hasSnare = isSnareStep(step, isIntro) && !(recipe.drumStyle === 'trance' && isBreakdown);
+        const hasBass = !isIntro && recipe.bassPattern[step] > 0;
+
+        let placeNote = false;
+        let addChord = false;
+
+        if (difficulty === 'BSC') {
+          // Basic: locked strictly to real downbeat kicks/snares & strong melody beats
+          if (step === 0 || step === 8) {
+            placeNote = hasKick || hasMelody;
+          } else if (step === 4 || step === 12) {
+            placeNote = !isBreakdown && (hasSnare || hasKick || hasMelody);
+          }
+        } else if (difficulty === 'ADV') {
+          // Advanced: follows real melody notes on 8ths + every real kick & snare
+          if (step % 2 === 0) {
+            placeNote = hasMelody || hasKick || hasSnare;
+          } else {
+            // Allow odd 16th-step hits ONLY when the synth lead actually plays a note there in chorus!
+            placeNote = isChorus && hasMelody;
+          }
+          addChord = isChorus && step === 0 && (hasKick || hasMelody);
         } else {
-          steps = [0, 2, 4, 6, 8, 10, 12, 13, 14];
+          // Extreme: 100% locked to real melody notes + every real kick/snare + chorus bass accents
+          placeNote = hasMelody || hasKick || hasSnare || (isChorus && hasBass && step % 2 === 0);
+          addChord =
+            (isChorus && (step === 0 || step === 4 || step === 8 || step === 12) && (hasKick || hasSnare)) ||
+            (!isIntro && !isBreakdown && step === 0 && hasKick && hasMelody);
         }
-      }
 
-      steps.forEach((step, idx) => {
-        const timeMs = Math.round(barStartMs + step * stepMs);
+        if (!placeNote) continue;
+
+        // Exact swing offset matching trackSynthesizer.ts!
+        const swingOffsetMs = step % 2 === 1 ? recipe.swing * stepMs : 0;
+        const timeMs = Math.round(barStartMs + step * stepMs + swingOffsetMs);
         const srcPhrase = step < 8 ? phraseA : phraseB;
-        const panel = srcPhrase[idx % srcPhrase.length];
+        const panel = srcPhrase[hitIdx % srcPhrase.length];
+        hitIdx++;
 
         notes.push({ id: nextId++, timeMs, panel });
 
-        // Add ergonomic chords (2-panel simultaneous hits) on strong beats in ADV & EXT
-        const isStrongBeat = step === 0 || step === 8;
-        const addChord =
-          (difficulty === 'ADV' && isChorus && step === 0) ||
-          (difficulty === 'EXT' &&
-            ((isChorus && (step === 0 || step === 4 || step === 8 || step === 12)) ||
-              (!isBreakdown && isStrongBeat && rand() > 0.4)));
-
         if (addChord) {
-          // Mirror horizontally for natural two-hand chord comfort
           const row = Math.floor(panel / 4);
           const col = panel % 4;
           let mirrorPanel = row * 4 + (3 - col);
@@ -102,11 +128,11 @@ function buildStructuredCharts(
           }
           notes.push({ id: nextId++, timeMs, panel: mirrorPanel });
         }
-      });
+      }
     }
 
-    // Final climax chord on the last bar downbeat
-    const finalMs = Math.round((bars - 1) * 4 * beatMs);
+    // Final climax chord right on the outro downbeat kick (bar = recipe.bars - 2, step 0)
+    const finalMs = Math.round((recipe.bars - 2) * 4 * beatMs);
     notes.push({ id: nextId++, timeMs: finalMs, panel: 5 });
     notes.push({ id: nextId++, timeMs: finalMs, panel: 6 });
     if (difficulty !== 'BSC') {
@@ -219,7 +245,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
         bg: '#08131a',
         motif: 'ripple',
       },
-      charts: buildStructuredCharts(120, RECIPES[0].bars, { BSC: 2, ADV: 5, EXT: 7 }, 101),
+      charts: buildRecipeSyncedCharts(RECIPES[0], { BSC: 2, ADV: 5, EXT: 7 }, 101),
     },
   },
   {
@@ -240,7 +266,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
         bg: '#160d19',
         motif: 'skyway',
       },
-      charts: buildStructuredCharts(138, RECIPES[1].bars, { BSC: 3, ADV: 6, EXT: 8 }, 202),
+      charts: buildRecipeSyncedCharts(RECIPES[1], { BSC: 3, ADV: 6, EXT: 8 }, 202),
     },
   },
   {
@@ -261,7 +287,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
         bg: '#150a1a',
         motif: 'prism',
       },
-      charts: buildStructuredCharts(152, RECIPES[2].bars, { BSC: 4, ADV: 7, EXT: 9 }, 303),
+      charts: buildRecipeSyncedCharts(RECIPES[2], { BSC: 4, ADV: 7, EXT: 9 }, 303),
     },
   },
   {
@@ -282,7 +308,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
         bg: '#0b0c1a',
         motif: 'overdrive',
       },
-      charts: buildStructuredCharts(175, RECIPES[3].bars, { BSC: 5, ADV: 8, EXT: 10 }, 404),
+      charts: buildRecipeSyncedCharts(RECIPES[3], { BSC: 5, ADV: 8, EXT: 10 }, 404),
     },
   },
 ];
