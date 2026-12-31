@@ -1,0 +1,167 @@
+import type { JacketPalette } from '../types/game';
+
+export type PatternChoreographyStyle =
+  | 'jubeat_classic'
+  | 'cyber_fast'
+  | 'march_anthem'
+  | 'emotional_ballad'
+  | 'jpop_drive'
+  | 'groove_clap'
+  | 'firework_bloom'
+  | 'rock_drive'
+  | 'euro_anthem';
+
+export interface BundledTrackProfile {
+  id: string;
+  title: string;
+  artist: string;
+  bpm: number;
+  style: PatternChoreographyStyle;
+  /** Target average notes-per-second multiplier relative to standard curve (0.75..1.18) */
+  densityBias: number;
+  /** Seed used for deterministic, reproducible pattern choreography */
+  patternSeed: number;
+  /** Normalized case-insensitive keyword groups (any group matching all terms identifies this track) */
+  matchPatterns: string[][];
+  jacket: JacketPalette;
+}
+
+export const CURRENT_CHART_VERSION = 2;
+
+/**
+ * Bundled track profiles shipped with the app package.
+ * Whenever a matching audio file is imported (even on a fresh device or after clearing local songs),
+ * the app recognizes it automatically, applies its exact verified BPM & clean metadata,
+ * and reproduces its tailored jubeat choreography deterministically without needing any external chart file.
+ */
+export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
+  {
+    id: 'rin-to-shite',
+    title: '凛として咲く花の如く',
+    artist: '紅色リトマス',
+    bpm: 163,
+    style: 'jubeat_classic',
+    densityBias: 1.08,
+    patternSeed: 16301,
+    matchPatterns: [['凛として咲く花の如く'], ['rin', 'saku', 'hana']],
+    jacket: { primary: '#ff4da6', secondary: '#00f0ff', accent: '#ffd15c', bg: '#1a0a18', motif: 'prism' },
+  },
+  {
+    id: 'kaibutsu',
+    title: '怪物 (Monster)',
+    artist: 'YOASOBI',
+    bpm: 170,
+    style: 'cyber_fast',
+    densityBias: 1.12,
+    patternSeed: 17002,
+    matchPatterns: [['怪物'], ['yoasobi', 'monster']],
+    jacket: { primary: '#ff2a6d', secondary: '#8b5cf6', accent: '#00f0ff', bg: '#160916', motif: 'overdrive' },
+  },
+  {
+    id: 'geki-teikoku',
+    title: '檄!帝国華撃団',
+    artist: '横山智佐 & 帝国歌劇団',
+    bpm: 142,
+    style: 'march_anthem',
+    densityBias: 1.02,
+    patternSeed: 14203,
+    matchPatterns: [['帝国華撃団'], ['サクラ大戦'], ['sakura', 'taisen']],
+    jacket: { primary: '#ff4d94', secondary: '#ffd15c', accent: '#00f0ff', bg: '#190b16', motif: 'skyway' },
+  },
+  {
+    id: 'machigaisagashi',
+    title: 'まちがいさがし',
+    artist: '菅田将暉',
+    bpm: 86,
+    style: 'emotional_ballad',
+    densityBias: 0.78,
+    patternSeed: 8604,
+    matchPatterns: [['まちがいさがし'], ['machigaisagashi'], ['找錯遊戲']],
+    jacket: { primary: '#ffd15c', secondary: '#ff7a33', accent: '#00f0ff', bg: '#18110a', motif: 'ripple' },
+  },
+  {
+    id: 'anata-dake',
+    title: 'あなただけ見つめてる',
+    artist: '大黒摩季',
+    bpm: 148,
+    style: 'jpop_drive',
+    densityBias: 1.0,
+    patternSeed: 14805,
+    matchPatterns: [['あなただけ見つめてる'], ['maki ohguro', 'mitsumeteru'], ['大黒摩季']],
+    jacket: { primary: '#00f0ff', secondary: '#ffd15c', accent: '#ff2a9d', bg: '#09151d', motif: 'skyway' },
+  },
+  {
+    id: 'apt',
+    title: 'APT.',
+    artist: 'ROSÉ & Bruno Mars',
+    bpm: 149,
+    style: 'groove_clap',
+    densityBias: 1.04,
+    patternSeed: 14906,
+    matchPatterns: [['apt.'], ['apt', 'bruno'], ['apt', 'rose']],
+    jacket: { primary: '#ff2a9d', secondary: '#ff70b8', accent: '#00f0ff', bg: '#1c0a16', motif: 'prism' },
+  },
+  {
+    id: 'uchiage-hanabi',
+    title: '打上花火',
+    artist: 'DAOKO × 米津玄師',
+    bpm: 96,
+    style: 'firework_bloom',
+    densityBias: 0.86,
+    patternSeed: 9607,
+    matchPatterns: [['打上花火'], ['uchiage', 'hanabi'], ['daoko', 'yonezu']],
+    jacket: { primary: '#00e5ff', secondary: '#8b5cf6', accent: '#ffd15c', bg: '#081122', motif: 'ripple' },
+  },
+  {
+    id: 'totsugeki-love-heart',
+    title: '突撃ラブハート',
+    artist: 'FIRE BOMBER',
+    bpm: 170,
+    style: 'rock_drive',
+    densityBias: 1.12,
+    patternSeed: 17008,
+    matchPatterns: [['突撃ラブハート'], ['fire bomber'], ['マクロス7', 'ラブハート'], ['マクロス７', 'ラブハート']],
+    jacket: { primary: '#ff3b6b', secondary: '#ffd15c', accent: '#00f0ff', bg: '#1a0a10', motif: 'overdrive' },
+  },
+  {
+    id: 'cruel-angel',
+    title: '残酷な天使のテーゼ',
+    artist: '高橋洋子',
+    bpm: 128,
+    style: 'euro_anthem',
+    densityBias: 1.02,
+    patternSeed: 12809,
+    matchPatterns: [['残酷な天使のテーゼ'], ['zankoku', 'tenshi'], ['cruel angel']],
+    jacket: { primary: '#8b5cf6', secondary: '#00f0ff', accent: '#2ef2a4', bg: '#120a20', motif: 'prism' },
+  },
+];
+
+function normalizeForMatch(text: string): string {
+  // NFKC normalizes macOS NFD decomposed Japanese dakuten (が -> が) & fullwidth characters!
+  return text.normalize('NFKC').toLowerCase();
+}
+
+/**
+ * Matches a track by raw filename, title, or artist against the bundled package catalog.
+ * Handles macOS NFD Unicode normalization so Japanese filenames match reliably!
+ */
+export function matchBundledTrackProfile(
+  ...candidates: (string | undefined)[]
+): BundledTrackProfile | null {
+  const haystack = normalizeForMatch(candidates.filter(Boolean).join(' '));
+  if (!haystack) return null;
+
+  for (const profile of BUNDLED_TRACK_PROFILES) {
+    for (const group of profile.matchPatterns) {
+      if (group.every((token) => haystack.includes(normalizeForMatch(token)))) {
+        return profile;
+      }
+    }
+  }
+  return null;
+}
+
+export function getBundledProfileById(id?: string): BundledTrackProfile | null {
+  if (!id) return null;
+  return BUNDLED_TRACK_PROFILES.find((p) => p.id === id) ?? null;
+}

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.certs/
+.DS_Store
+*.log
+
+# Never commit local user-imported audio or video files
+*.mp3
+*.mp4
+*.m4a
+*.wav
+*.ogg
+*.flac
+*.aac
+*.webm
+*.opus
