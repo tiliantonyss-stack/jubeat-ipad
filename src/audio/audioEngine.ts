@@ -94,22 +94,18 @@ function createSynthSfxWavUrl(
   return URL.createObjectURL(new Blob([ab], { type: 'audio/wav' }));
 }
 
+export type PreviewAudioState = 'idle' | 'loading' | 'playing';
+
 export interface PlayableAudioSource {
   buffer: AudioBuffer;
-  /** Optional native media Blob URL (used for fast Song Select chorus preview) */
+  /** Optional native media Blob URL (used for instant zero-decode Song Select chorus preview) */
   mediaUrl?: string;
 }
 
 /**
  * Pure HTML5 <audio playsinline>-backed AudioEngine with sample-exact prepended-lead-in WAV
- * gameplay playback, drift-free Phase-Locked Loop (PLL) timing, and PCM-driven 60fps EQ.
- *
- * Why prepended-lead-in PCM WAV on HTML5 <audio>?
- * 1. Native <audio playsinline> bypasses iPadOS Web Audio Silent Mode / call-session muting.
- * 2. Building gameplay audio from the decoded AudioBuffer guarantees 0.0ms mismatch between
- *    analyzed waveform timestamps and speaker playback (eliminating MP4/AAC priming & elst offset).
- * 3. Prepending 1.8s of digital silence lets <audio>.play() start immediately inside the user's
- *    START tap so hardware spin-up completes during READY/3/2/1 — zero jump at t=0ms!
+ * gameplay playback, drift-free Phase-Locked Loop (PLL) timing, instant non-blocking demo preview,
+ * and PCM-driven 60fps EQ.
  */
 export class AudioEngine {
   private decodeCtx: AudioContext | null = null;
@@ -142,11 +138,16 @@ export class AudioEngine {
   private previewBuffer: AudioBuffer | null = null;
   private playing = false;
   private previewPlaying = false;
+  private previewState: PreviewAudioState = 'idle';
+  private previewToken = 0;
+  private previewStateListeners = new Set<(state: PreviewAudioState) => void>();
   private pausedMediaMs: number | null = null;
   private leadInDurationMs = 1800;
   private mediaHasAdvanced = false;
+  private musicToken = 0;
   private previewStopTimerId: number | null = null;
   private previewFadeTimerId: number | null = null;
+  private previewFadeIntervalId: number | null = null;
 
   // Smooth Phase-Locked Loop (PLL) anchored to musicEl.currentTime
   private clockAnchorPerfMs = 0;
@@ -162,6 +163,25 @@ export class AudioEngine {
   private musicVolume = 0.85;
   private sfxVolume = 0.75;
 
+  private setPreviewState(next: PreviewAudioState): void {
+    if (this.previewState === next) return;
+    this.previewState = next;
+    for (const fn of this.previewStateListeners) {
+      fn(next);
+    }
+  }
+
+  getPreviewState(): PreviewAudioState {
+    return this.previewState;
+  }
+
+  onPreviewStateChange(listener: (state: PreviewAudioState) => void): () => void {
+    this.previewStateListeners.add(listener);
+    return () => {
+      this.previewStateListeners.delete(listener);
+    };
+  }
+
   private ensureDecodeContext(): AudioContext {
     if (!this.decodeCtx) {
       const AudioCtx =
@@ -175,7 +195,6 @@ export class AudioEngine {
   private ensureSfxUrls() {
     if (this.sfxUrls) return this.sfxUrls;
 
-    // 4 subtle row-pitched acrylic tap clicks
     const tap = [0, 1, 2, 3].map((row) => {
       const baseFreq = 920 + (3 - row) * 95;
       return createSynthSfxWavUrl(0.06, (t) => {
@@ -200,7 +219,6 @@ export class AudioEngine {
       return Math.sin(2 * Math.PI * 880 * t) * Math.exp(-t * 65) * 0.55;
     });
 
-    // Seamless 2.000s (4-beat @ 120 BPM) continuous PCM WAV loop for exact iPad calibration
     const metroLoop120 = createSynthSfxWavUrl(
       2.0,
       (t) => {
@@ -386,7 +404,7 @@ export class AudioEngine {
     this.musicVolume = Math.max(0, Math.min(1, musicVolume));
     this.sfxVolume = Math.max(0, Math.min(1, sfxVolume));
     if (this.musicEl) this.musicEl.volume = this.musicVolume;
-    if (this.previewEl && !this.previewFadeTimerId) {
+    if (this.previewEl && !this.previewFadeIntervalId) {
       this.previewEl.volume = this.musicVolume * 0.85;
     }
     if (this.metroEl) {
@@ -414,13 +432,16 @@ export class AudioEngine {
 
   /**
    * Starts playing a track using a sample-exact PCM WAV Blob with prepended lead-in silence.
-   * Because audio playback starts IMMEDIATELY during READY/3/2/1, iPadOS hardware spin-up
-   * finishes well before t=0ms and every beat matches the analyzed waveform to ±1ms!
+   * Keeps the blessed <audio> element alive (never calls removeAttribute('src')) and auto-retries
+   * on canplay if iPadOS Safari is still buffering the Blob.
    */
   startSong(buffer: AudioBuffer, leadInMs = 1800, _mediaUrl?: string): void {
+    const prevWav = this.activeGameplayWavUrl;
+    this.activeGameplayWavUrl = null;
     this.stop();
     this.ensureElements();
 
+    const token = ++this.musicToken;
     const safeLeadMs = Math.max(200, Math.round(leadInMs));
     const gameplayUrl = audioBufferToWavBlobUrl(buffer, safeLeadMs / 1000);
     this.activeGameplayWavUrl = gameplayUrl;
@@ -432,6 +453,10 @@ export class AudioEngine {
     el.src = gameplayUrl;
     el.currentTime = 0;
 
+    if (prevWav) {
+      URL.revokeObjectURL(prevWav);
+    }
+
     this.currentBuffer = buffer;
     this.playing = true;
     this.pausedMediaMs = null;
@@ -441,14 +466,30 @@ export class AudioEngine {
     this.clockAnchorPerfMs = performance.now();
     this.clockAnchorMediaMs = 0;
 
-    el.play()
-      .then(() => {
-        this.unlocked = true;
-        this.lastError = '';
-      })
-      .catch((err) => {
-        this.lastError = err instanceof Error ? err.name : 'PlayFailed';
-      });
+    const attemptPlay = () => {
+      if (token !== this.musicToken || !this.playing || !this.musicEl) return;
+      this.musicEl
+        .play()
+        .then(() => {
+          this.unlocked = true;
+          this.lastError = '';
+        })
+        .catch((err) => {
+          this.lastError = err instanceof Error ? err.name : 'PlayFailed';
+        });
+    };
+
+    el.addEventListener(
+      'canplay',
+      () => {
+        if (token === this.musicToken && this.playing && el.paused && !el.ended) {
+          attemptPlay();
+        }
+      },
+      { once: true },
+    );
+
+    attemptPlay();
   }
 
   private getSmoothMediaMs(): number {
@@ -464,7 +505,6 @@ export class AudioEngine {
         this.lastObservedMediaMs = rawMediaMs;
         return rawMediaMs;
       }
-      // Hold cleanly at 0ms (lead-in READY) until hardware pipeline physically starts advancing!
       return this.clockAnchorMediaMs;
     }
 
@@ -476,13 +516,11 @@ export class AudioEngine {
         this.lastObservedMediaMs = rawMediaMs;
         const drift = rawMediaMs - predictedMediaMs;
         if (Math.abs(drift) > 90) {
-          // Recover immediately after a large stall/seek
           this.clockAnchorMediaMs = rawMediaMs;
           this.clockAnchorPerfMs = nowPerf;
           return rawMediaMs;
         }
         if (Math.abs(drift) > 6) {
-          // Smooth PLL convergence eliminates Safari's coarse ~30-50ms currentTime step jitter
           const adjusted = predictedMediaMs + drift * 0.22;
           this.clockAnchorMediaMs = adjusted;
           this.clockAnchorPerfMs = nowPerf;
@@ -524,13 +562,13 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.musicToken++;
     this.stopPreview();
     this.stopMetronomeLoop();
     if (this.musicEl) {
       try {
         this.musicEl.pause();
-        this.musicEl.removeAttribute('src');
-        this.musicEl.load();
+        // Keep musicEl blessed on iPadOS Safari (do NOT removeAttribute('src') + load()!)
       } catch {
         // Ignore
       }
@@ -545,78 +583,136 @@ export class AudioEngine {
 
   /**
    * Plays a ~10s chorus preview clip on Song Select using native HTML5 <audio>.
+   * Supports instant zero-decode playback when mediaUrl is provided (buffer can be null!).
+   * Reports live 'loading' -> 'playing' -> 'idle' state so Song Select shows a crisp spinner
+   * while buffering and starts the 10s clip timer only once audio actually begins playing.
    */
-  playPreview(buffer: AudioBuffer, startSec = 0, durationSec = 10, mediaUrl?: string): void {
+  playPreview(
+    buffer: AudioBuffer | null,
+    startSec = 0,
+    durationSec = 10,
+    mediaUrl?: string,
+    durationSecHint?: number,
+  ): void {
     this.stopPreview();
     this.ensureElements();
 
-    const url = mediaUrl ?? this.getOrBuildPreviewWavUrl(buffer);
+    const url = mediaUrl ?? (buffer ? this.getOrBuildPreviewWavUrl(buffer) : null);
+    if (!url) return;
+
+    const token = ++this.previewToken;
     const el = this.previewEl!;
-    const safeStart = Math.max(0, Math.min(startSec, Math.max(0, buffer.duration - 2)));
-    const actualDur = Math.max(1.5, Math.min(durationSec, buffer.duration - safeStart));
+    const totalDur = buffer?.duration ?? durationSecHint ?? 120;
+    const safeStart = Math.max(0, Math.min(startSec, Math.max(0, totalDur - 2)));
+    const actualDur = Math.max(1.5, Math.min(durationSec, Math.max(2, totalDur - safeStart)));
 
     this.previewBuffer = buffer;
     this.previewPlaying = true;
+    this.setPreviewState('loading');
 
     el.pause();
-    el.src = url;
+    el.muted = false;
     el.volume = Math.min(1, this.musicVolume * 0.85);
+    el.src = url;
 
-    const startPlayback = () => {
-      if (!this.previewPlaying || !this.previewEl) return;
-      try {
-        el.currentTime = safeStart;
-      } catch {
-        // Some browsers require play() before setting currentTime
+    let seekApplied = false;
+    const applySeek = () => {
+      if (seekApplied || token !== this.previewToken || !this.previewPlaying) return;
+      seekApplied = true;
+      if (safeStart > 0.2) {
+        try {
+          el.currentTime = safeStart;
+        } catch {
+          // Will seek again after play resolves if needed
+          seekApplied = false;
+        }
       }
-      el.play()
-        .then(() => {
-          this.unlocked = true;
-          if (Math.abs(el.currentTime - safeStart) > 0.5) {
-            try {
-              el.currentTime = safeStart;
-            } catch {
-              // Ignore
-            }
-          }
-        })
-        .catch((err) => {
-          this.lastError = err instanceof Error ? err.name : 'PreviewBlocked';
-          this.previewPlaying = false;
-        });
     };
 
+    const scheduleStopFade = () => {
+      if (token !== this.previewToken || !this.previewPlaying) return;
+      if (this.previewStopTimerId !== null) return;
+
+      const fadeLeadMs = Math.max(400, (actualDur - 0.7) * 1000);
+      this.previewFadeTimerId = window.setTimeout(() => {
+        this.previewFadeTimerId = null;
+        if (token !== this.previewToken || !this.previewPlaying || !this.previewEl) return;
+        const steps = 10;
+        let step = 0;
+        const startVol = this.previewEl.volume;
+        this.previewFadeIntervalId = window.setInterval(() => {
+          step++;
+          if (token !== this.previewToken || !this.previewPlaying || !this.previewEl || step >= steps) {
+            if (this.previewFadeIntervalId !== null) {
+              window.clearInterval(this.previewFadeIntervalId);
+              this.previewFadeIntervalId = null;
+            }
+            return;
+          }
+          this.previewEl.volume = Math.max(0, startVol * (1 - step / steps));
+        }, 65);
+      }, fadeLeadMs);
+
+      this.previewStopTimerId = window.setTimeout(() => {
+        if (token === this.previewToken) {
+          this.stopPreview();
+        }
+      }, actualDur * 1000);
+    };
+
+    el.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (token !== this.previewToken || !this.previewPlaying) return;
+        applySeek();
+      },
+      { once: true },
+    );
+
+    el.addEventListener(
+      'playing',
+      () => {
+        if (token !== this.previewToken || !this.previewPlaying) return;
+        this.unlocked = true;
+        this.setPreviewState('playing');
+        scheduleStopFade();
+      },
+      { once: true },
+    );
+
+    el.addEventListener(
+      'error',
+      () => {
+        if (token !== this.previewToken) return;
+        this.previewPlaying = false;
+        this.setPreviewState('idle');
+      },
+      { once: true },
+    );
+
     if (el.readyState >= 1) {
-      startPlayback();
-    } else {
-      el.addEventListener('loadedmetadata', startPlayback, { once: true });
-      el.load();
-      startPlayback();
+      applySeek();
     }
 
-    const fadeLeadMs = Math.max(400, (actualDur - 0.7) * 1000);
-    this.previewFadeTimerId = window.setTimeout(() => {
-      this.previewFadeTimerId = null;
-      if (!this.previewPlaying || !this.previewEl) return;
-      const steps = 10;
-      let step = 0;
-      const startVol = this.previewEl.volume;
-      const fadeInterval = window.setInterval(() => {
-        step++;
-        if (!this.previewPlaying || !this.previewEl || step >= steps) {
-          window.clearInterval(fadeInterval);
-          return;
+    // Single clean play() call inside current activation stack (no double-play AbortError!)
+    el.play()
+      .then(() => {
+        if (token !== this.previewToken || !this.previewPlaying) return;
+        this.unlocked = true;
+        if (!seekApplied && safeStart > 0.2 && Math.abs(el.currentTime - safeStart) > 0.6) {
+          applySeek();
         }
-        this.previewEl.volume = Math.max(0, startVol * (1 - step / steps));
-      }, 65);
-    }, fadeLeadMs);
-
-    this.previewStopTimerId = window.setTimeout(() => {
-      this.stopPreview();
-    }, actualDur * 1000);
+      })
+      .catch((err) => {
+        if (token !== this.previewToken) return;
+        this.lastError = err instanceof Error ? err.name : 'PreviewBlocked';
+        this.previewPlaying = false;
+        this.setPreviewState('idle');
+      });
   }
 
   stopPreview(): void {
+    this.previewToken++;
     if (this.previewStopTimerId !== null) {
       window.clearTimeout(this.previewStopTimerId);
       this.previewStopTimerId = null;
@@ -624,6 +720,10 @@ export class AudioEngine {
     if (this.previewFadeTimerId !== null) {
       window.clearTimeout(this.previewFadeTimerId);
       this.previewFadeTimerId = null;
+    }
+    if (this.previewFadeIntervalId !== null) {
+      window.clearInterval(this.previewFadeIntervalId);
+      this.previewFadeIntervalId = null;
     }
     if (this.previewEl) {
       try {
@@ -634,10 +734,11 @@ export class AudioEngine {
     }
     this.previewBuffer = null;
     this.previewPlaying = false;
+    this.setPreviewState('idle');
   }
 
   isPreviewPlaying(): boolean {
-    return this.previewPlaying;
+    return this.previewPlaying && this.previewState === 'playing';
   }
 
   isPlaying(): boolean {
@@ -732,12 +833,30 @@ export class AudioEngine {
   }
 
   /**
-   * Computes crisp 60fps live EQ bars directly from the decoded AudioBuffer at current playback time.
+   * Computes crisp 60fps live EQ bars directly from the decoded AudioBuffer at current playback time,
+   * or a smooth animated spectrum during instant zero-decode custom song previews.
    */
   getSpectrumLevels(barCount = 8): number[] {
     const out = new Array<number>(barCount).fill(0.12);
-    const activeBuf = this.playing ? this.currentBuffer : this.previewPlaying ? this.previewBuffer : null;
-    if (!activeBuf) return out;
+    const activeBuf = this.playing
+      ? this.currentBuffer
+      : this.previewPlaying && this.previewState === 'playing'
+        ? this.previewBuffer
+        : null;
+
+    if (!activeBuf) {
+      if (this.previewPlaying && this.previewState === 'playing' && this.previewEl) {
+        const t = this.previewEl.currentTime;
+        for (let i = 0; i < barCount; i++) {
+          const v =
+            0.28 +
+            0.42 * Math.abs(Math.sin(t * 7.2 + i * 0.85)) +
+            0.24 * Math.abs(Math.cos(t * 11.4 - i * 1.1));
+          out[i] = Math.max(0.16, Math.min(0.96, v));
+        }
+      }
+      return out;
+    }
 
     const currentSec = this.playing
       ? Math.max(0, this.getSongTimeMs(0) / 1000)
@@ -807,7 +926,6 @@ export class AudioEngine {
   }
 
   playTapSfx(panel: number): void {
-    // Safeguard: if iPadOS paused musicEl, resume it inside the player's tap gesture
     if (this.playing && this.musicEl && this.musicEl.paused && !this.musicEl.ended) {
       this.musicEl.muted = false;
       void this.musicEl.play().catch(() => undefined);

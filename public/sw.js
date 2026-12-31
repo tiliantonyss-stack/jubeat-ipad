@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jubeat-cyber-ipad-v7';
+const CACHE_NAME = 'jubeat-cyber-ipad-v8';
 const APP_SHELL = [
   './',
   './index.html',

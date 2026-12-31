@@ -1,5 +1,6 @@
 import type { Difficulty, MarkerSkin, PlayMode, SongMeta, UserSettings } from '../types/game';
-import { AudioEngine } from '../audio/audioEngine';
+import { AudioEngine, type PreviewAudioState } from '../audio/audioEngine';
+import { matchBundledTrackProfile } from '../charts/bundledTrackCatalog';
 import { buildInitialMusicBar } from '../engine/scoring';
 import { getHighScore } from '../storage/settingsStore';
 import { renderSongJacket } from './jacketArt';
@@ -15,6 +16,12 @@ export interface SongSelectCallbacks {
   onDeleteCustomSong: (songId: string) => void;
 }
 
+export interface SongSelectHandle {
+  setPreviewStatus: (songId: string | null, state: PreviewAudioState) => void;
+  setBackgroundTaskLabel: (label: string | null) => void;
+  destroy: () => void;
+}
+
 const DIFF_ORDER: Difficulty[] = ['BSC', 'ADV', 'EXT'];
 const DIFF_FULL_NAME: Record<Difficulty, string> = {
   BSC: 'BASIC',
@@ -23,6 +30,19 @@ const DIFF_FULL_NAME: Record<Difficulty, string> = {
 };
 
 let idleEqTimer: number | null = null;
+
+/**
+ * Returns true if this track has a tuned beatmap/sync profile:
+ * - One of the 4 hand-tuned built-in tracks,
+ * - Matched against one of the 9 server-packaged tuned track profiles, or
+ * - Explicitly sync-tuned by the user (non-zero track offsetMs).
+ */
+export function isSongTuned(song: SongMeta): boolean {
+  if (song.source === 'builtin') return true;
+  if (song.patternProfileId) return true;
+  if (song.offsetMs !== 0) return true;
+  return matchBundledTrackProfile(song.title, song.artist) !== null;
+}
 
 function formatBestScoreHtml(score: number | null): string {
   if (score === null) {
@@ -34,6 +54,8 @@ function formatBestScoreHtml(score: number | null): string {
   return `<span class="score-dim">${padded.slice(0, firstNonZero)}</span><span class="score-lit">${padded.slice(firstNonZero)}</span>`;
 }
 
+const TUNED_ICON_SVG = `<svg viewBox="0 0 16 16" class="tuned-icon-svg" aria-hidden="true"><path d="M2.5 9.5v-3M5.5 12V4M8.5 13.5v-11M11.5 11V5M14 9.5v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+
 export function renderSongSelectView(
   container: HTMLElement,
   songs: SongMeta[],
@@ -42,11 +64,18 @@ export function renderSongSelectView(
   settings: UserSettings,
   audio: AudioEngine,
   callbacks: SongSelectCallbacks,
-): void {
+  initialPreviewStatus?: { songId: string | null; state: PreviewAudioState },
+  initialBackgroundLabel?: string | null,
+): SongSelectHandle {
   let activeSong = songs.find((s) => s.id === selectedSongId) ?? songs[0];
   let activeDiff = selectedDiff;
   let activeMode: PlayMode = settings.playMode;
   let pageIndex = 0;
+
+  let previewSongId: string | null = initialPreviewStatus?.songId ?? null;
+  let previewState: PreviewAudioState = initialPreviewStatus?.state ?? 'idle';
+  let backgroundLabel: string | null = initialBackgroundLabel ?? null;
+  let destroyed = false;
 
   const stopIdleEq = () => {
     if (idleEqTimer !== null) {
@@ -55,11 +84,45 @@ export function renderSongSelectView(
     }
   };
 
+  const syncStatusIndicators = () => {
+    if (destroyed) return;
+
+    // Update Upper Monitor demo status badge (small loading spinner when demo isn't ready yet!)
+    const demoBadge = container.querySelector<HTMLElement>('#select-demo-status');
+    if (demoBadge) {
+      const isForActive = previewSongId === activeSong.id;
+      if (isForActive && previewState === 'loading') {
+        demoBadge.className = 'demo-status-pill is-loading';
+        demoBadge.innerHTML = `<span class="mini-spinner" aria-hidden="true"></span><span>LOADING DEMO</span>`;
+      } else if (isForActive && previewState === 'playing') {
+        demoBadge.className = 'demo-status-pill is-playing';
+        demoBadge.innerHTML = `<span class="demo-live-dot" aria-hidden="true"></span><span>DEMO</span>`;
+      } else if (backgroundLabel) {
+        demoBadge.className = 'demo-status-pill is-loading';
+        demoBadge.innerHTML = `<span class="mini-spinner" aria-hidden="true"></span><span>${escapeHtml(backgroundLabel)}</span>`;
+      } else {
+        demoBadge.className = 'demo-status-pill is-hidden';
+        demoBadge.innerHTML = '';
+      }
+    }
+
+    // Update small loading spinner icon directly on the active song tile when demo is loading
+    container.querySelectorAll<HTMLElement>('[data-song-id]').forEach((tile) => {
+      const id = tile.dataset.songId!;
+      const isLoadingThis = id === previewSongId && previewState === 'loading';
+      const isPlayingThis = id === previewSongId && previewState === 'playing';
+      tile.classList.toggle('is-demo-loading', isLoadingThis);
+      tile.classList.toggle('is-demo-playing', isPlayingThis);
+    });
+  };
+
   const rerender = () => {
+    if (destroyed) return;
     stopIdleEq();
     activeSong = songs.find((s) => s.id === activeSong.id) ?? songs[0];
     const chart = activeSong.charts[activeDiff] ?? activeSong.charts.EXT;
     const best = getHighScore(activeSong.id, activeDiff);
+    const activeTuned = isSongTuned(activeSong);
 
     // Pagination when > 12 songs: 11 song slots + 1 NEXT PAGE tile on slot 11
     const needsPaging = songs.length > 12;
@@ -83,10 +146,19 @@ export function renderSongSelectView(
       const song = visibleSongs[slot];
       if (song) {
         const isSel = song.id === activeSong.id;
+        const tuned = isSongTuned(song);
         tileMarkup.push(`
           <div class="jubeat-pad song-pad ${isSel ? 'is-selected' : ''}" data-song-id="${song.id}" role="button" tabindex="0">
             <div class="song-pad-art">${renderSongJacket(song)}</div>
             <div class="song-pad-glass"></div>
+            ${
+              tuned
+                ? `<span class="pad-tuned-badge" title="Tuned beat sync & patterns">${TUNED_ICON_SVG}<span>TUNED</span></span>`
+                : ''
+            }
+            <span class="pad-demo-loader" aria-label="Loading demo audio" title="Loading demo audio">
+              <span class="mini-spinner"></span>
+            </span>
             <div class="song-pad-caption">
               <div class="song-pad-name">${escapeHtml(song.title)}</div>
               <div class="song-pad-pips">
@@ -162,7 +234,15 @@ export function renderSongSelectView(
             <div class="mon-jacket">${renderSongJacket(activeSong)}</div>
 
             <div class="mon-center">
-              <div class="mon-title">${escapeHtml(activeSong.title)}</div>
+              <div class="mon-title-row">
+                <div class="mon-title">${escapeHtml(activeSong.title)}</div>
+                ${
+                  activeTuned
+                    ? `<span class="mon-tuned-pill" title="Tuned beat sync & patterns">${TUNED_ICON_SVG}<span>TUNED</span></span>`
+                    : ''
+                }
+                <span class="demo-status-pill is-hidden" id="select-demo-status" aria-live="polite"></span>
+              </div>
               <div class="mon-artist">${escapeHtml(activeSong.artist)}</div>
               <div class="mon-meta-row">
                 <span class="mon-bpm">BPM <strong>${activeSong.bpm}</strong></span>
@@ -202,6 +282,8 @@ export function renderSongSelectView(
       </div>
     `;
 
+    syncStatusIndicators();
+
     // Render chart density Music Bar preview inside Upper Monitor
     const barCanvas = container.querySelector<HTMLCanvasElement>('#select-music-bar');
     if (barCanvas) {
@@ -231,7 +313,7 @@ export function renderSongSelectView(
     const eqFills = Array.from(container.querySelectorAll<HTMLElement>('#select-eq .eq-col i'));
     if (eqFills.length > 0) {
       idleEqTimer = window.setInterval(() => {
-        if (!document.body.contains(eqFills[0])) {
+        if (destroyed || !document.body.contains(eqFills[0])) {
           stopIdleEq();
           return;
         }
@@ -315,6 +397,22 @@ export function renderSongSelectView(
   };
 
   rerender();
+
+  return {
+    setPreviewStatus(songId, state) {
+      previewSongId = songId;
+      previewState = state;
+      syncStatusIndicators();
+    },
+    setBackgroundTaskLabel(label) {
+      backgroundLabel = label;
+      syncStatusIndicators();
+    },
+    destroy() {
+      destroyed = true;
+      stopIdleEq();
+    },
+  };
 }
 
 function escapeHtml(str: string): string {

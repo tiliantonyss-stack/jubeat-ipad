@@ -5,6 +5,7 @@ import { generateChartsFromPcm, summarizeChartChords } from '../autoBeatmapGener
 import { matchBundledTrackProfile } from '../bundledTrackCatalog';
 import { computeAudioFileHash } from '../../storage/patternVault';
 import { pairBatchFiles, parseTrackFilename } from '../../ui/batchImportUtils';
+import { isSongTuned } from '../../ui/songSelectView';
 
 function assertErgonomicChords(notes: { timeMs: number; panel: number }[]): void {
   const byTime = new Map<number, number[]>();
@@ -259,5 +260,59 @@ describe('bundled track catalog & deterministic SHA-256 pattern matching', () =>
     const unseeded1 = generateChartsFromPcm(samples, sampleRate, { fileHash: h1 });
     const unseeded2 = generateChartsFromPcm(samples, sampleRate, { fileHash: h2 });
     expect(unseeded1.charts.EXT.notes).toEqual(unseeded2.charts.EXT.notes);
+  });
+
+  it('marks built-in, server-packaged, and user-offset-tuned tracks as Tuned, while leaving unlisted untuned tracks unmarked', () => {
+    const sampleCharts = BUILT_IN_SONGS[0].meta.charts;
+    const baseJacket = BUILT_IN_SONGS[0].meta.jacket;
+
+    // 1. Built-in tracks are tuned
+    expect(isSongTuned(BUILT_IN_SONGS[0].meta)).toBe(true);
+
+    // 2. Server-packaged custom track is tuned
+    expect(
+      isSongTuned({
+        id: 'custom-apt',
+        title: 'APT.',
+        artist: 'ROSÉ & Bruno Mars',
+        bpm: 149,
+        durationMs: 170000,
+        offsetMs: 0,
+        source: 'custom',
+        patternProfileId: 'apt',
+        jacket: baseJacket,
+        charts: sampleCharts,
+      }),
+    ).toBe(true);
+
+    // 3. Unlisted custom track with user-saved sync offset is tuned
+    expect(
+      isSongTuned({
+        id: 'custom-user-tuned',
+        title: 'My Random Song',
+        artist: 'Indie Band',
+        bpm: 128,
+        durationMs: 180000,
+        offsetMs: 25,
+        source: 'custom',
+        jacket: baseJacket,
+        charts: sampleCharts,
+      }),
+    ).toBe(true);
+
+    // 4. Unlisted untuned custom track is NOT marked Tuned
+    expect(
+      isSongTuned({
+        id: 'custom-random',
+        title: 'My Random Song',
+        artist: 'Indie Band',
+        bpm: 128,
+        durationMs: 180000,
+        offsetMs: 0,
+        source: 'custom',
+        jacket: baseJacket,
+        charts: sampleCharts,
+      }),
+    ).toBe(false);
   });
 });

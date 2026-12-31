@@ -646,6 +646,14 @@ textarea {
   gap: 4px;
 }
 
+.mon-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
 .mon-title {
   font-size: 20px;
   font-weight: 900;
@@ -656,6 +664,86 @@ textarea {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.mon-tuned-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(10, 32, 30, 0.88);
+  border: 1px solid rgba(46, 242, 164, 0.72);
+  color: #5effc2;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px rgba(46, 242, 164, 0.22);
+}
+
+.demo-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.demo-status-pill.is-hidden {
+  display: none;
+}
+
+.demo-status-pill.is-loading {
+  background: rgba(8, 26, 40, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.65);
+  color: #8bf7ff;
+}
+
+.demo-status-pill.is-playing {
+  background: rgba(12, 34, 44, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.72);
+  color: #00f0ff;
+}
+
+.mini-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.8px solid rgba(0, 240, 255, 0.26);
+  border-top-color: #00f0ff;
+  animation: spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.demo-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00f0ff;
+  box-shadow: 0 0 8px #00f0ff;
+  animation: demo-pulse 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes demo-pulse {
+  from { opacity: 0.45; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1.15); }
+}
+
+.tuned-icon-svg {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
 }
 
 .mon-artist {
@@ -849,6 +937,49 @@ textarea {
   z-index: 2;
 }
 
+.pad-tuned-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(6, 20, 22, 0.86);
+  border: 1px solid rgba(46, 242, 164, 0.75);
+  color: #5effc2;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  box-shadow: 0 0 8px rgba(46, 242, 164, 0.25);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.pad-demo-loader {
+  position: absolute;
+  right: 5px;
+  bottom: 34px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(6, 14, 26, 0.88);
+  border: 1px solid rgba(0, 240, 255, 0.75);
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.45);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.song-pad.is-demo-loading .pad-demo-loader {
+  display: flex;
+}
+
 .pad-delete-btn {
   position: absolute;
   top: 4px;
@@ -1036,6 +1167,7 @@ textarea {
     margin: 0 auto;
   }
 
+  .mon-title-row,
   .mon-meta-row {
     justify-content: center;
   }
