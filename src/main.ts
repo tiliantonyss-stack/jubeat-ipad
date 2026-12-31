@@ -4,7 +4,11 @@ import { AudioEngine } from './audio/audioEngine';
 import { renderSynthTrack } from './audio/trackSynthesizer';
 import { BUILT_IN_SONGS, getBuiltInRecipe } from './charts/builtInSongs';
 import { CURRENT_CHART_VERSION } from './charts/bundledTrackCatalog';
-import { applyResolvedPatternToMeta, resolveOrGeneratePattern } from './charts/patternResolver';
+import {
+  applyResolvedPatternToMeta,
+  resolveOrGeneratePattern,
+  updateVaultTrackOffset,
+} from './charts/patternResolver';
 import { loadSettings, saveSettings } from './storage/settingsStore';
 import { deleteCustomSong, getCustomSong, listCustomSongs, saveCustomSong } from './storage/customSongDb';
 import { renderSongSelectView } from './ui/songSelectView';
@@ -136,13 +140,16 @@ function showSongSelect(): void {
     onOpenImport: () => {
       previewRequestId++;
       audio.stopPreview();
-      openImportModal(audio, (importedItems) => {
+      openImportModal(audio, customSongs, (importedItems) => {
         if (importedItems.length === 0) return;
+        const replacedIds = new Set(
+          importedItems.map((item) => item.replacedExistingId).filter((v): v is string => Boolean(v)),
+        );
         const newMetas = importedItems.map((item) => item.meta);
         for (const item of importedItems) {
           customBufferCache.set(item.meta.id, item.buffer);
         }
-        customSongs = [...newMetas, ...customSongs];
+        customSongs = [...newMetas, ...customSongs.filter((s) => !replacedIds.has(s.id))];
         selectedSongId = newMetas[0].id;
         showSongSelect();
       });
@@ -216,9 +223,30 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
 }
 
 function showResult(song: SongMeta, difficulty: Difficulty, result: PlayResult): void {
-  renderResultView(appEl, song, result, {
-    onRetry: () => void startSong(song, difficulty),
+  renderResultView(appEl, song, result, settings.audioOffsetMs, {
+    onRetry: () => {
+      const latestSong = getAllSongs().find((s) => s.id === song.id) ?? song;
+      void startSong(latestSong, difficulty);
+    },
     onSongSelect: () => showSongSelect(),
+    onApplyDeviceOffset: (newOffsetMs) => {
+      settings = { ...settings, audioOffsetMs: newOffsetMs };
+      saveSettings(settings);
+    },
+    onApplyTrackOffset:
+      song.source === 'custom'
+        ? async (newTrackOffsetMs) => {
+            const rec = await getCustomSong(song.id);
+            if (rec) {
+              const updatedMeta: SongMeta = { ...rec.meta, offsetMs: newTrackOffsetMs };
+              await saveCustomSong({ ...rec, meta: updatedMeta });
+              customSongs = customSongs.map((s) => (s.id === song.id ? updatedMeta : s));
+              if (updatedMeta.fileHash) {
+                await updateVaultTrackOffset(updatedMeta.fileHash, newTrackOffsetMs);
+              }
+            }
+          }
+        : undefined,
   });
 }
 
@@ -277,6 +305,7 @@ async function upgradeAllCustomSongs(forceAll = false): Promise<number> {
           filename: `${rec.meta.artist} - ${rec.meta.title}`,
           fallbackTitle: rec.meta.title,
           fallbackArtist: rec.meta.artist,
+          offsetMs: rec.meta.offsetMs || undefined,
           forceReanalyze: forceAll,
         });
 

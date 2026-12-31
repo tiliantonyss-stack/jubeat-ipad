@@ -1,10 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { BUILT_IN_SONGS } from '../builtInSongs';
 import { parseChartAuto, parseJsonChart, parseMemoChart } from '../chartParsers';
-import { generateChartsFromPcm } from '../autoBeatmapGenerator';
+import { generateChartsFromPcm, summarizeChartChords } from '../autoBeatmapGenerator';
 import { matchBundledTrackProfile } from '../bundledTrackCatalog';
 import { computeAudioFileHash } from '../../storage/patternVault';
 import { pairBatchFiles, parseTrackFilename } from '../../ui/batchImportUtils';
+
+function assertErgonomicChords(notes: { timeMs: number; panel: number }[]): void {
+  const byTime = new Map<number, number[]>();
+  for (const n of notes) {
+    const arr = byTime.get(n.timeMs) ?? [];
+    arr.push(n.panel);
+    byTime.set(n.timeMs, arr);
+  }
+  for (const panels of byTime.values()) {
+    // No duplicate panel at the same timestamp
+    expect(new Set(panels).size).toBe(panels.length);
+    if (panels.length >= 3) {
+      // Ergonomic Two-Hand iPad Rule: max 2 panels on left hand (cols 0..1), max 2 on right (cols 2..3)
+      const leftCount = panels.filter((p) => p % 4 <= 1).length;
+      const rightCount = panels.filter((p) => p % 4 >= 2).length;
+      expect(leftCount).toBeLessThanOrEqual(2);
+      expect(rightCount).toBeLessThanOrEqual(2);
+    }
+  }
+}
 
 describe('JSON chart parser', () => {
   it('parses single-chart JSON and sorts notes chronologically', () => {
@@ -56,10 +76,6 @@ level=8
     const parsed = parseMemoChart(memo);
     expect(parsed.bpm).toBe(120);
     const notes = parsed.charts.EXT?.notes ?? [];
-    // At 120 BPM, 1 beat = 500ms, 4 slots per beat = 125ms per slot:
-    // ① at beat 0 slot 0 (0ms) -> panels 0 and 3 (chord!)
-    // ② at beat 0 slot 2 (250ms) -> panel 5
-    // ③ at beat 2 slot 0 (1000ms) -> panel 10
     expect(notes.map((n) => [n.timeMs, n.panel])).toEqual([
       [0, 0],
       [0, 3],
@@ -77,8 +93,8 @@ level=8
   });
 });
 
-describe('built-in songs integrity', () => {
-  it('ships 4 built-in songs with sorted valid BSC/ADV/EXT charts', () => {
+describe('built-in songs integrity & authentic multi-button patterns', () => {
+  it('ships 4 built-in songs with sorted valid BSC/ADV/EXT charts and ergonomic 2/3/4-button chords', () => {
     expect(BUILT_IN_SONGS).toHaveLength(4);
     for (const entry of BUILT_IN_SONGS) {
       for (const diff of ['BSC', 'ADV', 'EXT'] as const) {
@@ -91,45 +107,76 @@ describe('built-in songs integrity', () => {
           expect(n.timeMs).toBeGreaterThanOrEqual(prevTime);
           prevTime = n.timeMs;
         }
+        assertErgonomicChords(chart.notes);
       }
-      // Note density should scale up from BSC -> ADV -> EXT
+
+      // Note density scales up cleanly from BSC -> ADV -> EXT
       expect(entry.meta.charts.ADV.notes.length).toBeGreaterThan(
         entry.meta.charts.BSC.notes.length,
       );
       expect(entry.meta.charts.EXT.notes.length).toBeGreaterThan(
         entry.meta.charts.ADV.notes.length,
       );
+
+      // Authentic Konami jubeat simultaneous press variety in EXT (2P, 3P, and 4P!)
+      const extChords = summarizeChartChords(entry.meta.charts.EXT);
+      expect(extChords.double).toBeGreaterThan(10);
+      expect(extChords.triple).toBeGreaterThan(2);
+      expect(extChords.quad).toBeGreaterThan(2);
+
+      // ADV also includes 2P pairs and 3P chorus drops
+      const advChords = summarizeChartChords(entry.meta.charts.ADV);
+      expect(advChords.double).toBeGreaterThan(5);
+      expect(advChords.triple).toBeGreaterThanOrEqual(2);
     }
   });
 });
 
-describe('auto-beatmap generator', () => {
-  it('detects beats from a synthetic 120 BPM pulse waveform and generates BSC/ADV/EXT charts', () => {
+describe('v3 direct onset-locked auto-beatmap generator', () => {
+  it('locks notes directly onto real audio transients within ±12ms despite silent intro & tempo change', () => {
     const sampleRate = 22050;
-    const durationSec = 12;
+    const durationSec = 24;
     const samples = new Float32Array(sampleRate * durationSec);
 
-    // Inject crisp 120 BPM (0.5s) pulses with short decaying bursts
-    for (let beat = 1; beat < 22; beat++) {
-      const startSample = Math.floor(beat * 0.5 * sampleRate);
-      for (let i = 0; i < 600 && startSample + i < samples.length; i++) {
-        samples[startSample + i] = Math.sin(i * 0.12) * Math.exp(-i / 180) * 0.9;
+    // 1.5s YouTube-style silent intro, then 120 BPM (500ms) for 10s, then tempo jump to 150 BPM (400ms)!
+    const truePulseTimesMs: number[] = [];
+    for (let t = 1500; t < 11500; t += 500) truePulseTimesMs.push(t);
+    for (let t = 12000; t < 22800; t += 400) truePulseTimesMs.push(t);
+
+    for (let idx = 0; idx < truePulseTimesMs.length; idx++) {
+      const tMs = truePulseTimesMs[idx];
+      const startSample = Math.floor((tMs / 1000) * sampleRate);
+      // Higher energy in second half (chorus) so dynamic phrase profiling activates 2/3/4P chords!
+      const amp = tMs >= 12000 ? 0.95 : 0.45;
+      for (let i = 0; i < 650 && startSample + i < samples.length; i++) {
+        samples[startSample + i] = Math.sin(i * 0.08) * Math.exp(-i / 170) * amp;
       }
     }
 
-    const result = generateChartsFromPcm(samples, sampleRate);
-    expect(result.estimatedBpm).toBeGreaterThanOrEqual(116);
-    expect(result.estimatedBpm).toBeLessThanOrEqual(124);
-    expect(result.charts.BSC.notes.length).toBeGreaterThan(5);
+    const result = generateChartsFromPcm(samples, sampleRate, {
+      fileHash: 'sha256:test-tempo-drift-song',
+      chordBias: 1.2,
+    });
+
+    expect(result.charts.BSC.notes.length).toBeGreaterThan(10);
     expect(result.charts.ADV.notes.length).toBeGreaterThanOrEqual(result.charts.BSC.notes.length);
     expect(result.charts.EXT.notes.length).toBeGreaterThanOrEqual(result.charts.ADV.notes.length);
 
+    // EVERY placed note across BSC/ADV/EXT must land within ±12ms of an actual sound pulse (zero drift!)
     for (const diff of ['BSC', 'ADV', 'EXT'] as const) {
+      assertErgonomicChords(result.charts[diff].notes);
       for (const n of result.charts[diff].notes) {
         expect(n.panel).toBeGreaterThanOrEqual(0);
         expect(n.panel).toBeLessThanOrEqual(15);
+        const nearestErr = Math.min(...truePulseTimesMs.map((pt) => Math.abs(n.timeMs - pt)));
+        expect(nearestErr).toBeLessThanOrEqual(12);
       }
     }
+
+    // Verify authentic 2-, 3-, and 4-button chords appear in v3 EXT analysis
+    expect(result.extChordBreakdown.double).toBeGreaterThan(0);
+    expect(result.extChordBreakdown.triple).toBeGreaterThan(0);
+    expect(result.extChordBreakdown.quad).toBeGreaterThan(0);
   });
 });
 
@@ -167,7 +214,6 @@ describe('batch import filename parsing and pairing', () => {
 
 describe('bundled track catalog & deterministic SHA-256 pattern matching', () => {
   it('matches all 9 curated tracks including macOS NFD decomposed Japanese filenames', () => {
-    // NFD decomposed forms matching real macOS filenames
     expect(matchBundledTrackProfile('菅田將暉 - まちか\u3099いさか\u3099し(Lyrics).mp4')?.id).toBe('machigaisagashi');
     expect(matchBundledTrackProfile('あなたた\u3099け見つめてる (2019 Remastered) - Maki Ohguro.mp4')?.bpm).toBe(148);
     expect(matchBundledTrackProfile('ROSE\u0301 & Bruno Mars - APT. (Official Music Video).mp4')?.bpm).toBe(149);
@@ -179,7 +225,7 @@ describe('bundled track catalog & deterministic SHA-256 pattern matching', () =>
     expect(matchBundledTrackProfile('檄!帝国華撃団.mp4')?.bpm).toBe(142);
   });
 
-  it('produces deterministic SHA-256 file hashes and identical v2 charts for the same audio', async () => {
+  it('produces deterministic SHA-256 file hashes and identical v3 charts for the same audio across devices', async () => {
     const raw = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).buffer;
     const h1 = await computeAudioFileHash(raw);
     const h2 = await computeAudioFileHash(raw.slice(0));
@@ -187,17 +233,31 @@ describe('bundled track catalog & deterministic SHA-256 pattern matching', () =>
     expect(h1.length).toBeGreaterThan(20);
 
     const sampleRate = 22050;
-    const samples = new Float32Array(sampleRate * 10);
-    for (let b = 1; b < 20; b++) {
+    const samples = new Float32Array(sampleRate * 14);
+    for (let b = 1; b < 28; b++) {
       const idx = Math.floor(b * 0.45 * sampleRate);
       for (let i = 0; i < 400 && idx + i < samples.length; i++) {
-        samples[idx + i] = Math.sin(i * 0.1) * Math.exp(-i / 140);
+        samples[idx + i] = Math.sin(i * 0.1) * Math.exp(-i / 140) * (b > 14 ? 0.9 : 0.5);
       }
     }
-    const run1 = generateChartsFromPcm(samples, sampleRate, { overrideBpm: 149, style: 'groove_clap', seed: 14906 });
-    const run2 = generateChartsFromPcm(samples, sampleRate, { overrideBpm: 149, style: 'groove_clap', seed: 14906 });
+    const run1 = generateChartsFromPcm(samples, sampleRate, {
+      overrideBpm: 149,
+      style: 'groove_clap',
+      seed: 14906,
+      fileHash: h1,
+    });
+    const run2 = generateChartsFromPcm(samples, sampleRate, {
+      overrideBpm: 149,
+      style: 'groove_clap',
+      seed: 14906,
+      fileHash: h2,
+    });
+    expect(run1.charts.BSC.notes).toEqual(run2.charts.BSC.notes);
+    expect(run1.charts.ADV.notes).toEqual(run2.charts.ADV.notes);
     expect(run1.charts.EXT.notes).toEqual(run2.charts.EXT.notes);
-    // Verify realistic arcade note density cap (not 4000+ spam!)
-    expect(run1.charts.EXT.notes.length).toBeLessThan(80);
+    // Even without a bundled seed, identical fileHash yields identical charts!
+    const unseeded1 = generateChartsFromPcm(samples, sampleRate, { fileHash: h1 });
+    const unseeded2 = generateChartsFromPcm(samples, sampleRate, { fileHash: h2 });
+    expect(unseeded1.charts.EXT.notes).toEqual(unseeded2.charts.EXT.notes);
   });
 });

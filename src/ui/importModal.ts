@@ -9,6 +9,7 @@ import { pairBatchFiles, parseTrackFilename, type BatchPairItem } from './batchI
 export interface ImportedSongPayload {
   meta: SongMeta;
   buffer: AudioBuffer;
+  replacedExistingId?: string;
 }
 
 const SAMPLE_MEMO_CHART = `t=128
@@ -36,21 +37,33 @@ const CUSTOM_PALETTES = [
 interface BatchQueueEntry extends BatchPairItem<File> {
   uid: string;
   status: 'queued' | 'processing' | 'done' | 'error';
+  badgeLabel: string;
+  badgeType: 'pkg' | 'chart' | 'auto' | 'vault';
   detail: string;
 }
 
 export function openImportModal(
   audio: AudioEngine,
+  existingCustomSongs: readonly SongMeta[],
   onImported: (imported: ImportedSongPayload[]) => void,
 ): void {
+  const existingByHash = new Map<string, SongMeta>();
+  for (const s of existingCustomSongs) {
+    if (s.fileHash) existingByHash.set(s.fileHash, s);
+  }
+
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
 
   backdrop.innerHTML = `
     <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Import Custom Songs">
       <div class="modal-header">
-        <h2 class="modal-title">IMPORT TRACK // BATCH</h2>
+        <h2 class="modal-title">IMPORT TRACK // LOCAL + PACKAGED PATTERNS</h2>
         <button class="btn btn-icon" id="close-import" aria-label="Close">X</button>
+      </div>
+
+      <div class="import-policy-banner">
+        <strong>LOCAL-ONLY AUDIO · SERVER-PACKAGED v3 PATTERNS</strong> — Audio files stay strictly on your device (never uploaded). Matching songs automatically load their tuned package pattern &amp; direct onset beat-lock; re-importing the exact same file always restores the exact same pattern &amp; sync.
       </div>
 
       <div class="mode-tabs" role="tablist">
@@ -65,7 +78,7 @@ export function openImportModal(
           <div class="batch-dropzone" id="batch-dropzone">
             <div class="batch-drop-title">DROP MULTIPLE SONGS HERE OR TAP TO BROWSE</div>
             <div class="setting-hint">
-              Supports MP3, M4A, WAV, OGG, MP4 audio tracks. Matching .json / .txt Memo files with the same name pair automatically; others auto-generate BSC / ADV / EXT charts.
+              Supports MP3, M4A, WAV, OGG, FLAC, AAC, MP4. Packaged tracks auto-apply tuned Konami jubeat 2/3/4-button choreography &amp; direct 5ms waveform onset locking. Duplicate files update cleanly in place.
             </div>
             <input
               type="file"
@@ -82,7 +95,7 @@ export function openImportModal(
               <input type="text" id="batch-default-artist" value="Custom Import" placeholder="Custom Import" />
             </div>
             <div class="field">
-              <label for="batch-default-offset">Global Offset (ms)</label>
+              <label for="batch-default-offset">Track Offset Override (ms)</label>
               <input type="number" id="batch-default-offset" min="-5000" max="5000" value="0" />
             </div>
           </div>
@@ -99,7 +112,7 @@ export function openImportModal(
           <div class="batch-list" id="batch-list"></div>
         </section>
 
-        <div class="status-msg" id="batch-status">Choose multiple audio/MP4 files to batch import into your 4×4 setlist.</div>
+        <div class="status-msg" id="batch-status">Choose multiple audio/MP4 files to batch import into your local 4×4 setlist.</div>
 
         <div style="display:flex;justify-content:flex-end;gap:10px;">
           <button type="button" class="btn" id="cancel-batch">CANCEL</button>
@@ -111,7 +124,7 @@ export function openImportModal(
       <div id="tab-single-body" style="display:none;flex-direction:column;gap:12px;">
         <section class="section-card">
           <div class="section-heading">1. Choose Audio / MP4 File</div>
-          <input type="file" id="audio-file-input" accept="audio/*,video/mp4,video/webm,.mp3,.wav,.m4a,.ogg,.mp4,.webm" />
+          <input type="file" id="audio-file-input" accept="audio/*,video/mp4,video/webm,.mp3,.wav,.m4a,.ogg,.flac,.aac,.mp4,.webm" />
           <div class="form-grid">
             <div class="field">
               <label for="song-title-input">Title</label>
@@ -122,11 +135,11 @@ export function openImportModal(
               <input type="text" id="song-artist-input" placeholder="Custom Artist" value="Custom Import" />
             </div>
             <div class="field">
-              <label for="song-bpm-input">BPM (auto-detected)</label>
+              <label for="song-bpm-input">BPM (auto / packaged)</label>
               <input type="number" id="song-bpm-input" min="40" max="300" value="128" />
             </div>
             <div class="field">
-              <label for="song-offset-input">Chart Offset (ms)</label>
+              <label for="song-offset-input">Track Sync Offset (ms)</label>
               <input type="number" id="song-offset-input" min="-5000" max="5000" value="0" />
             </div>
           </div>
@@ -135,12 +148,12 @@ export function openImportModal(
         <section class="section-card">
           <div class="section-heading">2. Beatmap Chart Source</div>
           <div class="mode-tabs">
-            <button type="button" class="mode-tab active" data-mode="auto">AUTO-GENERATE (BSC/ADV/EXT)</button>
+            <button type="button" class="mode-tab active" data-mode="auto">v3 ONSET-LOCKED / PACKAGED</button>
             <button type="button" class="mode-tab" data-mode="custom">IMPORT JSON / MEMO</button>
           </div>
 
           <div id="mode-auto-panel" class="setting-hint">
-            Automatically analyzes audio energy & beat onsets to generate ergonomic 4×4 charts for Basic, Advanced, and Extreme.
+            Locks every note directly to real 5ms acoustic transients (zero drift) and applies packaged Konami jubeat 2/3/4-button choreography automatically.
           </div>
 
           <div id="mode-custom-panel" style="display:none;flex-direction:column;gap:8px;">
@@ -155,7 +168,7 @@ export function openImportModal(
           </div>
         </section>
 
-        <div class="status-msg" id="import-status">Select an audio file to begin.</div>
+        <div class="status-msg" id="import-status">Select an audio file to inspect its beat sync &amp; packaged pattern.</div>
 
         <div style="display:flex;justify-content:flex-end;gap:10px;">
           <button type="button" class="btn" id="cancel-import">CANCEL</button>
@@ -218,8 +231,8 @@ export function openImportModal(
               <div class="batch-row-title">${escapeHtml(item.title)}</div>
               <div class="batch-row-meta">
                 <span>${escapeHtml(item.artist)}</span>
-                <span class="batch-chip ${item.chartFile ? 'chip-chart' : 'chip-auto'}">
-                  ${item.chartFile ? `CHART: ${escapeHtml(item.chartFile.name)}` : 'AUTO BSC/ADV/EXT'}
+                <span class="batch-chip chip-${item.badgeType}">
+                  ${escapeHtml(item.badgeLabel)}
                 </span>
                 <span class="batch-detail">${escapeHtml(item.detail)}</span>
               </div>
@@ -253,20 +266,27 @@ export function openImportModal(
     const defaultArtist = batchArtistInput.value.trim() || 'Custom Import';
     const { items, ignoredCount } = pairBatchFiles(files, defaultArtist);
 
-    // Avoid duplicate filenames already queued
     const existingNames = new Set(batchQueue.map((q) => q.audioFile.name.toLowerCase()));
     let added = 0;
+    let packagedCount = 0;
     for (const item of items) {
       if (existingNames.has(item.audioFile.name.toLowerCase())) continue;
       existingNames.add(item.audioFile.name.toLowerCase());
       const matchedPkg = matchBundledTrackProfile(item.audioFile.name, item.title, item.artist);
+      if (matchedPkg) packagedCount++;
       batchQueue.push({
         ...item,
         title: matchedPkg ? matchedPkg.title : item.title,
         artist: matchedPkg ? matchedPkg.artist : item.artist,
         uid: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         status: 'queued',
-        detail: `${(item.audioFile.size / (1024 * 1024)).toFixed(1)} MB · ${matchedPkg ? `Packaged (${matchedPkg.bpm} BPM)` : 'Ready'}`,
+        badgeType: item.chartFile ? 'chart' : matchedPkg ? 'pkg' : 'auto',
+        badgeLabel: item.chartFile
+          ? `CHART: ${item.chartFile.name}`
+          : matchedPkg
+            ? `PACKAGED · ${matchedPkg.bpm} BPM`
+            : 'v3 ONSET-LOCKED',
+        detail: `${(item.audioFile.size / (1024 * 1024)).toFixed(1)} MB · ${matchedPkg ? '2/3/4P Tuned' : 'Ready'}`,
       });
       added++;
     }
@@ -276,8 +296,9 @@ export function openImportModal(
       setBatchStatus('No supported audio/MP4 files detected in selection.', true);
     } else {
       const paired = batchQueue.filter((q) => q.chartFile !== null).length;
+      const pkgNote = packagedCount > 0 ? ` · ${packagedCount} matched server-packaged patterns` : '';
       setBatchStatus(
-        `Queued ${batchQueue.length} track(s)${paired > 0 ? ` (${paired} paired with custom charts)` : ''}${ignoredCount > 0 ? ` · ${ignoredCount} non-audio file(s) skipped` : ''}. Tap IMPORT ALL to process.`,
+        `Queued ${batchQueue.length} track(s)${pkgNote}${paired > 0 ? ` · ${paired} custom chart(s)` : ''}${ignoredCount > 0 ? ` · ${ignoredCount} non-audio skipped` : ''}. Tap IMPORT ALL to process.`,
       );
     }
   };
@@ -326,7 +347,7 @@ export function openImportModal(
     for (let i = 0; i < batchQueue.length; i++) {
       const item = batchQueue[i];
       item.status = 'processing';
-      item.detail = 'Decoding audio & detecting BPM...';
+      item.detail = 'Decoding PCM & locking 5ms waveform onsets...';
       setBatchStatus(`Processing ${i + 1} / ${batchQueue.length}: "${item.title}"...`);
       renderBatchQueue();
 
@@ -360,8 +381,12 @@ export function openImportModal(
           customChartsOverride: parsedCustom?.charts ?? null,
         });
 
-        const id = `custom-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
-        const palette = resolved.jacket ?? {
+        // Deduplicate cleanly by SHA-256 hash when re-importing the exact same music file!
+        const existingMatch = existingByHash.get(resolved.fileHash);
+        const id = existingMatch
+          ? existingMatch.id
+          : `custom-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+        const palette = resolved.jacket ?? existingMatch?.jacket ?? {
           ...CUSTOM_PALETTES[(imported.length + i) % CUSTOM_PALETTES.length],
           motif: 'custom' as const,
         };
@@ -389,17 +414,32 @@ export function openImportModal(
         };
 
         await saveCustomSong(record);
-        imported.push({ meta, buffer: decodedBuffer });
+        existingByHash.set(resolved.fileHash, meta);
+        imported.push({
+          meta,
+          buffer: decodedBuffer,
+          replacedExistingId: existingMatch?.id,
+        });
+
         item.title = meta.title;
         item.artist = meta.artist;
         item.status = 'done';
-        const srcTag =
+        const cb = resolved.extChordBreakdown;
+        item.badgeType =
           resolved.matchSource === 'vault'
-            ? 'Vault Match'
+            ? 'vault'
             : resolved.matchSource === 'bundled_profile'
-              ? 'Package Pattern'
-              : 'v2 Analyzed';
-        item.detail = `${srcTag} · ${meta.bpm} BPM · EXT ${meta.charts.EXT.notes.length} notes`;
+              ? 'pkg'
+              : 'auto';
+        item.badgeLabel =
+          resolved.matchSource === 'vault'
+            ? existingMatch
+              ? 'UPDATED · VAULT EXACT'
+              : 'VAULT EXACT MATCH'
+            : resolved.matchSource === 'bundled_profile'
+              ? 'PACKAGE PATTERN'
+              : 'v3 ONSET-LOCKED';
+        item.detail = `${meta.bpm} BPM · 1st ${(resolved.firstOnsetMs / 1000).toFixed(1)}s · 2P:${cb.double} 3P:${cb.triple} 4P:${cb.quad}`;
       } catch (err) {
         failedCount++;
         item.status = 'error';
@@ -448,6 +488,7 @@ export function openImportModal(
   let audioFileName = '';
   let audioMime = 'audio/mpeg';
   let decodedBuffer: AudioBuffer | null = null;
+  let initialDetectedBpm = 128;
 
   const setStatus = (msg: string, isError = false) => {
     statusEl.textContent = msg;
@@ -490,7 +531,7 @@ export function openImportModal(
     const file = audioInput.files?.[0];
     if (!file) return;
     saveBtn.disabled = true;
-    setStatus(`Decoding "${file.name}" and estimating BPM...`);
+    setStatus(`Decoding "${file.name}" & running 5ms direct onset analysis...`);
     try {
       await audio.unlock();
       rawAudioData = await file.arrayBuffer();
@@ -510,15 +551,23 @@ export function openImportModal(
       titleInput.value = resolvedPreview.title;
       artistInput.value = resolvedPreview.artist;
       bpmInput.value = String(resolvedPreview.bpm);
+      initialDetectedBpm = resolvedPreview.bpm;
+      offsetInput.value = String(resolvedPreview.offsetMs);
+
+      const existingMatch = existingByHash.get(resolvedPreview.fileHash);
+      const cb = resolvedPreview.extChordBreakdown;
       const srcLabel =
         resolvedPreview.matchSource === 'vault'
-          ? 'Exact pattern restored from Vault!'
+          ? 'Exact pattern & sync restored from Vault!'
           : resolvedPreview.matchSource === 'bundled_profile'
-            ? 'Matched bundled package pattern!'
-            : 'Analyzed with v2 musical engine!';
+            ? 'Matched server-packaged pattern!'
+            : 'Analyzed with v3 onset-locked engine!';
+      const dupNote = existingMatch ? ' (Will update existing library entry in place)' : '';
+
       setStatus(
-        `${srcLabel} ${Math.round(decodedBuffer.duration)}s · ${resolvedPreview.bpm} BPM · BSC ${resolvedPreview.charts.BSC.notes.length} / ADV ${resolvedPreview.charts.ADV.notes.length} / EXT ${resolvedPreview.charts.EXT.notes.length} notes.`,
+        `${srcLabel}${dupNote} ${Math.round(decodedBuffer.duration)}s · ${resolvedPreview.bpm} BPM · 1st beat ${(resolvedPreview.firstOnsetMs / 1000).toFixed(1)}s · EXT chords 2P:${cb.double} / 3P:${cb.triple} / 4P:${cb.quad}`,
       );
+      saveBtn.textContent = existingMatch ? 'UPDATE EXISTING TRACK' : 'ADD TO SETLIST';
       saveBtn.disabled = false;
     } catch (err) {
       rawAudioData = null;
@@ -532,7 +581,8 @@ export function openImportModal(
     saveBtn.disabled = true;
 
     try {
-      const bpm = Math.max(40, Math.min(300, Number(bpmInput.value) || 128));
+      const enteredBpm = Math.max(40, Math.min(300, Number(bpmInput.value) || initialDetectedBpm));
+      const userChangedBpm = enteredBpm !== initialDetectedBpm;
       const offsetMs = Number(offsetInput.value) || 0;
       const title = titleInput.value.trim() || 'Untitled Custom Track';
       const artist = artistInput.value.trim() || 'Custom Import';
@@ -541,9 +591,9 @@ export function openImportModal(
       if (mode === 'custom') {
         const text = chartTextInput.value.trim();
         if (!text) {
-          throw new Error('Please paste or upload a JSON / Memo chart, or switch to Auto-Generate.');
+          throw new Error('Please paste or upload a JSON / Memo chart, or switch to v3 Onset-Locked.');
         }
-        parsedCustomCharts = parseChartAuto(text, bpm).charts;
+        parsedCustomCharts = parseChartAuto(text, enteredBpm).charts;
       }
 
       const resolved = await resolveOrGeneratePattern({
@@ -552,13 +602,16 @@ export function openImportModal(
         filename: audioFileName,
         fallbackTitle: title,
         fallbackArtist: artist,
-        overrideBpm: bpm,
+        overrideBpm: userChangedBpm ? enteredBpm : undefined,
         offsetMs,
         customChartsOverride: parsedCustomCharts,
       });
 
-      const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const palette = resolved.jacket ?? {
+      const existingMatch = existingByHash.get(resolved.fileHash);
+      const id = existingMatch
+        ? existingMatch.id
+        : `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const palette = resolved.jacket ?? existingMatch?.jacket ?? {
         ...CUSTOM_PALETTES[Math.floor(Math.random() * CUSTOM_PALETTES.length)],
         motif: 'custom' as const,
       };
@@ -587,7 +640,13 @@ export function openImportModal(
 
       await saveCustomSong(record);
       close();
-      onImported([{ meta, buffer: decodedBuffer }]);
+      onImported([
+        {
+          meta,
+          buffer: decodedBuffer,
+          replacedExistingId: existingMatch?.id,
+        },
+      ]);
     } catch (err) {
       setStatus((err as Error).message, true);
       saveBtn.disabled = false;

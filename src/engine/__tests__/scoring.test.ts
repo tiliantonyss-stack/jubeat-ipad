@@ -18,28 +18,40 @@ function makeNotes(count: number, spacingMs = 500): Note[] {
   }));
 }
 
-describe('judgeDelta', () => {
-  it('classifies timing windows symmetrically around 0ms', () => {
-    expect(judgeDelta(-220)).toBeNull();
-    expect(judgeDelta(-181)).toBeNull();
-    expect(judgeDelta(-180)).toBe('POOR');
-    expect(judgeDelta(-130)).toBe('GOOD');
-    expect(judgeDelta(-85)).toBe('GREAT');
+describe('judgeDelta (Original Konami jubeat 60fps windows)', () => {
+  it('classifies ±42ms PERFECT, ±83ms GREAT, ±167ms GOOD, ±250ms POOR symmetrically', () => {
+    expect(judgeDelta(-300)).toBeNull();
+    expect(judgeDelta(-251)).toBeNull();
+    expect(judgeDelta(-250)).toBe('POOR');
+    expect(judgeDelta(-168)).toBe('POOR');
+    expect(judgeDelta(-167)).toBe('GOOD');
+    expect(judgeDelta(-84)).toBe('GOOD');
+    expect(judgeDelta(-83)).toBe('GREAT');
+    expect(judgeDelta(-43)).toBe('GREAT');
     expect(judgeDelta(-42)).toBe('PERFECT');
     expect(judgeDelta(0)).toBe('PERFECT');
     expect(judgeDelta(42)).toBe('PERFECT');
-    expect(judgeDelta(85)).toBe('GREAT');
-    expect(judgeDelta(130)).toBe('GOOD');
-    expect(judgeDelta(180)).toBe('POOR');
-    expect(judgeDelta(181)).toBe('MISS');
+    expect(judgeDelta(43)).toBe('GREAT');
+    expect(judgeDelta(83)).toBe('GREAT');
+    expect(judgeDelta(84)).toBe('GOOD');
+    expect(judgeDelta(167)).toBe('GOOD');
+    expect(judgeDelta(168)).toBe('POOR');
+    expect(judgeDelta(250)).toBe('POOR');
+    expect(judgeDelta(251)).toBe('MISS');
   });
 });
 
 describe('scoring and shutter mechanics', () => {
-  it('awards exact 1,000,000 EXC score for all PERFECT notes', () => {
-    const notes = makeNotes(40);
-    const state = createScoringState(notes, 25000);
-    for (const n of notes) {
+  it('awards exact 1,000,000 EXC score for all PERFECT notes including simultaneous 4-button quads', () => {
+    const quadNotes: Note[] = [
+      { id: 1, timeMs: 1000, panel: 5 },
+      { id: 2, timeMs: 1000, panel: 6 },
+      { id: 3, timeMs: 1000, panel: 9 },
+      { id: 4, timeMs: 1000, panel: 10 },
+      ...makeNotes(36, 500).map((n, idx) => ({ ...n, id: idx + 5, timeMs: 2000 + idx * 500 })),
+    ];
+    const state = createScoringState(quadNotes, 25000);
+    for (const n of quadNotes) {
       applyJudgment(state, n, 'PERFECT', 5);
     }
     const snap = computeScoreSnapshot(state);
@@ -54,14 +66,17 @@ describe('scoring and shutter mechanics', () => {
     expect(snap.avgDeltaMs).toBe(5);
   });
 
-  it('tracks combo breaks on POOR/MISS and updates shutter bonus accurately', () => {
+  it('preserves combo on GOOD (+150ms) and breaks combo on POOR/MISS', () => {
     const notes = makeNotes(20);
     const state = createScoringState(notes, 12000);
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 6; i++) {
       applyJudgment(state, notes[i], 'GREAT', 60);
     }
-    applyJudgment(state, notes[10], 'MISS', 200);
+    for (let i = 6; i < 10; i++) {
+      applyJudgment(state, notes[i], 'GOOD', 150);
+    }
+    applyJudgment(state, notes[10], 'MISS', 260);
     for (let i = 11; i < 20; i++) {
       applyJudgment(state, notes[i], 'PERFECT', -10);
     }
@@ -72,7 +87,8 @@ describe('scoring and shutter mechanics', () => {
     expect(snap.fullCombo).toBe(false);
     expect(snap.excellent).toBe(false);
     expect(snap.counts.PERFECT).toBe(9);
-    expect(snap.counts.GREAT).toBe(10);
+    expect(snap.counts.GREAT).toBe(6);
+    expect(snap.counts.GOOD).toBe(4);
     expect(snap.counts.MISS).toBe(1);
     expect(snap.score).toBeGreaterThanOrEqual(CLEAR_SCORE_THRESHOLD);
     expect(snap.cleared).toBe(true);
@@ -89,7 +105,7 @@ describe('scoring and shutter mechanics', () => {
 
     applyJudgment(state, notes[0], 'PERFECT', 0);
     applyJudgment(state, notes[1], 'GREAT', 65);
-    applyJudgment(state, notes[2], 'MISS', 210);
+    applyJudgment(state, notes[2], 'MISS', 260);
 
     const statuses = state.musicBar.filter((s) => s.noteCount > 0).map((s) => s.status);
     expect(statuses).toEqual(['perfect', 'great', 'miss']);
@@ -113,7 +129,7 @@ describe('scoring and shutter mechanics', () => {
 
     // 9 consecutive misses (9 * -12 = -108) should deplete 100% life and flag failedEarly
     for (let i = 0; i < 9; i++) {
-      applyJudgment(state, notes[i], 'MISS', 200);
+      applyJudgment(state, notes[i], 'MISS', 260);
     }
 
     const snap = computeScoreSnapshot(state);
@@ -125,7 +141,7 @@ describe('scoring and shutter mechanics', () => {
   it('recovers life on PERFECT hits and never fails early in TRY mode', () => {
     const notes = makeNotes(25);
     const playState = createScoringState(notes, 15000, 'play');
-    applyJudgment(playState, notes[0], 'MISS', 200); // 100 -> 88
+    applyJudgment(playState, notes[0], 'MISS', 260); // 100 -> 88
     applyJudgment(playState, notes[1], 'PERFECT', 0); // 88 -> 92.5
     expect(playState.life).toBeCloseTo(92.5);
     expect(playState.failedEarly).toBe(false);
@@ -133,7 +149,7 @@ describe('scoring and shutter mechanics', () => {
     // TRY mode should never fail even if every single note is missed
     const tryState = createScoringState(notes, 15000, 'try');
     for (const n of notes) {
-      applyJudgment(tryState, n, 'MISS', 200);
+      applyJudgment(tryState, n, 'MISS', 260);
     }
     const trySnap = computeScoreSnapshot(tryState);
     expect(trySnap.life).toBe(100);

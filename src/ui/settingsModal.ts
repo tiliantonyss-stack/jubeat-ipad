@@ -114,7 +114,7 @@ export function openSettingsModal(
             ? `<div class="setting-row">
                  <div>
                    <label>Re-Analyze Imported Music</label>
-                   <div class="setting-hint" id="reanalyze-hint">Re-run v2 musical analyzer & sync bundled patterns for all custom songs</div>
+                   <div class="setting-hint" id="reanalyze-hint">Re-run v3 onset peak-locked engine &amp; 2/3/4-button packaged patterns for all local songs</div>
                  </div>
                  <button type="button" class="btn" id="btn-reanalyze-all">RE-ANALYZE</button>
                </div>`
@@ -169,8 +169,9 @@ export function openSettingsModal(
 
   let previewRaf: number | null = null;
   const renderPreviews = (tPerf: number) => {
-    const cycleMs = 950;
-    const progress = ((tPerf % cycleMs) / cycleMs) * 1.25;
+    // Full Konami jubeat 25-frame lifecycle: 533ms approach + 250ms visible grace + brief rest
+    const cycleMs = 960;
+    const progress = Math.min(1.48, ((tPerf % cycleMs) / 783) * 1.47);
     for (const item of previewCanvases) {
       item.ctx.clearRect(0, 0, item.size, item.size);
       drawMarker(item.ctx, item.skin, 4, 4, item.size - 8, progress);
@@ -232,11 +233,11 @@ export function openSettingsModal(
     reanalyzeBtn.addEventListener('click', async () => {
       reanalyzeBtn.disabled = true;
       reanalyzeBtn.textContent = 'ANALYZING...';
-      if (reanalyzeHint) reanalyzeHint.textContent = 'Analyzing stored custom tracks with v2 musical engine...';
+      if (reanalyzeHint) reanalyzeHint.textContent = 'Re-locking 5ms waveform onsets & 2/3/4-button patterns...';
       try {
         const count = await onReanalyzeCustomTracks();
         if (reanalyzeHint) {
-          reanalyzeHint.textContent = `Upgraded ${count} custom track(s) and saved hashes to Pattern Vault!`;
+          reanalyzeHint.textContent = `Upgraded ${count} local track(s) to v3 onset-locked patterns & saved to Pattern Vault!`;
         }
       } catch (err) {
         if (reanalyzeHint) reanalyzeHint.textContent = `Error: ${(err as Error).message}`;
@@ -247,27 +248,21 @@ export function openSettingsModal(
     });
   }
 
-  // ==================== INTERACTIVE CALIBRATION WIZARD ====================
+  // ==================== CONTINUOUS-LOOP CALIBRATION WIZARD ====================
   const calToggleBtn = backdrop.querySelector<HTMLButtonElement>('#cal-toggle')!;
   const calTapBtn = backdrop.querySelector<HTMLButtonElement>('#cal-tap')!;
   const calReadout = backdrop.querySelector<HTMLElement>('#cal-readout')!;
   const calApplyBtn = backdrop.querySelector<HTMLButtonElement>('#cal-apply')!;
 
-  const BEAT_MS = 500; // 120 BPM
+  const BEAT_MS = 500; // 120 BPM continuous PCM WAV loop (identical pipeline to gameplay!)
   let calRunning = false;
-  let calOriginPerfMs = 0;
-  let calNextBeatIdx = 0;
-  let calTimerId: number | null = null;
   let calVisualRaf: number | null = null;
   let calSamples: number[] = [];
   let measuredOffsetMs: number | null = null;
 
   const stopCalibration = () => {
     calRunning = false;
-    if (calTimerId !== null) {
-      window.clearInterval(calTimerId);
-      calTimerId = null;
-    }
+    audio.stopMetronomeLoop();
     if (calVisualRaf !== null) {
       cancelAnimationFrame(calVisualRaf);
       calVisualRaf = null;
@@ -285,27 +280,15 @@ export function openSettingsModal(
     calApplyBtn.style.display = 'none';
     calTapBtn.disabled = false;
     calToggleBtn.textContent = 'STOP CLICK';
-    calReadout.textContent = 'Listening... Tap steadily on each click (0 / 8 taps)';
+    calReadout.textContent = 'Streaming 120 BPM WAV... Tap steadily on each click (0 / 8 taps)';
 
-    calOriginPerfMs = performance.now() + 120;
-    calNextBeatIdx = 0;
-
-    calTimerId = window.setInterval(() => {
-      if (!calRunning) return;
-      const now = performance.now();
-      const beatTime = calOriginPerfMs + calNextBeatIdx * BEAT_MS;
-      if (now >= beatTime - 10) {
-        audio.playMetronomeClick(calNextBeatIdx % 4 === 0);
-        calNextBeatIdx++;
-      }
-    }, 15);
+    await audio.startMetronomeLoop();
 
     const flashLoop = () => {
       if (!calRunning) return;
-      const elapsed = performance.now() - calOriginPerfMs;
-      if (elapsed >= -40) {
-        const phase = ((elapsed % BEAT_MS) + BEAT_MS) % BEAT_MS;
-        const nearBeat = phase < 80 || phase > BEAT_MS - 35;
+      const phase = audio.getMetronomeBeatPhaseMs();
+      if (phase !== null) {
+        const nearBeat = phase < 85 || phase > BEAT_MS - 35;
         calTapBtn.classList.toggle('beat-flash', nearBeat);
       }
       calVisualRaf = requestAnimationFrame(flashLoop);
@@ -315,9 +298,10 @@ export function openSettingsModal(
 
   const recordCalibrationTap = () => {
     if (!calRunning) return;
-    const elapsed = performance.now() - calOriginPerfMs;
-    const nearestBeat = Math.round(elapsed / BEAT_MS);
-    const deltaMs = elapsed - nearestBeat * BEAT_MS;
+    const phase = audio.getMetronomeBeatPhaseMs();
+    if (phase === null) return;
+    // Signed offset relative to nearest beat: positive = tapped after audio clock (hardware speaker/BT latency)
+    const deltaMs = phase > BEAT_MS / 2 ? phase - BEAT_MS : phase;
     if (Math.abs(deltaMs) > 240) return;
 
     calSamples.push(deltaMs);
@@ -331,7 +315,7 @@ export function openSettingsModal(
     // Snap to 5ms increment clamped to [-250, 250]
     measuredOffsetMs = Math.max(-250, Math.min(250, Math.round(avg / 5) * 5));
 
-    calReadout.textContent = `Taps: ${calSamples.length} · Measured latency: ${formatOffset(measuredOffsetMs)} (raw ${Math.round(avg)}ms)`;
+    calReadout.textContent = `Taps: ${calSamples.length} · Measured iPad/BT latency: ${formatOffset(measuredOffsetMs)} (raw ${Math.round(avg)}ms)`;
     if (calSamples.length >= 4) {
       calApplyBtn.style.display = 'inline-flex';
       calApplyBtn.textContent = `Apply ${formatOffset(measuredOffsetMs)} Offset`;

@@ -11,28 +11,46 @@ export type PatternChoreographyStyle =
   | 'rock_drive'
   | 'euro_anthem';
 
+export type PreferredQuadFamily =
+  | 'center_square'
+  | 'four_corners'
+  | 'full_row'
+  | 'bloom';
+
 export interface BundledTrackProfile {
   id: string;
   title: string;
   artist: string;
   bpm: number;
   style: PatternChoreographyStyle;
-  /** Target average notes-per-second multiplier relative to standard curve (0.75..1.18) */
+  /** Target average event density multiplier relative to standard curve (0.75..1.18) */
   densityBias: number;
-  /** Seed used for deterministic, reproducible pattern choreography */
+  /** Multi-button simultaneous press intensity (0.7..1.35) */
+  chordBias: number;
+  /** Maximum simultaneous buttons in EXT climax hits (3 or 4) */
+  maxChordSize: 3 | 4;
+  /** Signature Konami jubeat 4-button climax family for this song */
+  preferredQuadFamily: PreferredQuadFamily;
+  /** Onset detector sensitivity multiplier (higher catches softer piano/vocal attacks) */
+  onsetSensitivity: number;
+  /** Seed used for 100% deterministic, reproducible pattern choreography */
   patternSeed: number;
   /** Normalized case-insensitive keyword groups (any group matching all terms identifies this track) */
   matchPatterns: string[][];
   jacket: JacketPalette;
 }
 
-export const CURRENT_CHART_VERSION = 2;
+/**
+ * v3: Direct 5ms Waveform Onset Peak-Locking + Authentic Konami jubeat 2/3/4-button patterns.
+ * Bumping this version automatically upgrades all existing local imported songs on reload!
+ */
+export const CURRENT_CHART_VERSION = 3;
 
 /**
- * Bundled track profiles shipped with the app package.
- * Whenever a matching audio file is imported (even on a fresh device or after clearing local songs),
- * the app recognizes it automatically, applies its exact verified BPM & clean metadata,
- * and reproduces its tailored jubeat choreography deterministically without needing any external chart file.
+ * Server/Package-bundled track profiles shipped directly with the app (ZERO copyrighted audio!).
+ * Whenever any user imports a matching music file locally — even on a fresh iPad or after deleting
+ * and re-importing — the app recognizes it automatically, applies its tuned BPM, onset sensitivity,
+ * and multi-button choreography deterministically without needing any external chart file.
  */
 export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
   {
@@ -42,8 +60,12 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     bpm: 163,
     style: 'jubeat_classic',
     densityBias: 1.08,
+    chordBias: 1.22,
+    maxChordSize: 4,
+    preferredQuadFamily: 'center_square',
+    onsetSensitivity: 1.05,
     patternSeed: 16301,
-    matchPatterns: [['凛として咲く花の如く'], ['rin', 'saku', 'hana']],
+    matchPatterns: [['凛として咲く花の如く'], ['rin', 'saku', 'hana'], ['紅色リトマス']],
     jacket: { primary: '#ff4da6', secondary: '#00f0ff', accent: '#ffd15c', bg: '#1a0a18', motif: 'prism' },
   },
   {
@@ -53,8 +75,12 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     bpm: 170,
     style: 'cyber_fast',
     densityBias: 1.12,
+    chordBias: 1.28,
+    maxChordSize: 4,
+    preferredQuadFamily: 'full_row',
+    onsetSensitivity: 1.0,
     patternSeed: 17002,
-    matchPatterns: [['怪物'], ['yoasobi', 'monster']],
+    matchPatterns: [['怪物'], ['yoasobi', 'monster'], ['yoasobi', 'kaibutsu']],
     jacket: { primary: '#ff2a6d', secondary: '#8b5cf6', accent: '#00f0ff', bg: '#160916', motif: 'overdrive' },
   },
   {
@@ -64,8 +90,12 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     bpm: 142,
     style: 'march_anthem',
     densityBias: 1.02,
+    chordBias: 1.18,
+    maxChordSize: 4,
+    preferredQuadFamily: 'four_corners',
+    onsetSensitivity: 1.04,
     patternSeed: 14203,
-    matchPatterns: [['帝国華撃団'], ['サクラ大戦'], ['sakura', 'taisen']],
+    matchPatterns: [['帝国華撃団'], ['サクラ大戦'], ['sakura', 'taisen'], ['sakura', 'wars']],
     jacket: { primary: '#ff4d94', secondary: '#ffd15c', accent: '#00f0ff', bg: '#190b16', motif: 'skyway' },
   },
   {
@@ -74,9 +104,13 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '菅田将暉',
     bpm: 86,
     style: 'emotional_ballad',
-    densityBias: 0.78,
+    densityBias: 0.80,
+    chordBias: 0.78,
+    maxChordSize: 4,
+    preferredQuadFamily: 'center_square',
+    onsetSensitivity: 1.16,
     patternSeed: 8604,
-    matchPatterns: [['まちがいさがし'], ['machigaisagashi'], ['找錯遊戲']],
+    matchPatterns: [['まちがいさがし'], ['machigaisagashi'], ['找錯遊戲'], ['suda', 'masaki'], ['masaki', 'suda']],
     jacket: { primary: '#ffd15c', secondary: '#ff7a33', accent: '#00f0ff', bg: '#18110a', motif: 'ripple' },
   },
   {
@@ -85,7 +119,11 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '大黒摩季',
     bpm: 148,
     style: 'jpop_drive',
-    densityBias: 1.0,
+    densityBias: 1.02,
+    chordBias: 1.15,
+    maxChordSize: 4,
+    preferredQuadFamily: 'full_row',
+    onsetSensitivity: 1.02,
     patternSeed: 14805,
     matchPatterns: [['あなただけ見つめてる'], ['maki ohguro', 'mitsumeteru'], ['大黒摩季']],
     jacket: { primary: '#00f0ff', secondary: '#ffd15c', accent: '#ff2a9d', bg: '#09151d', motif: 'skyway' },
@@ -96,7 +134,11 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'ROSÉ & Bruno Mars',
     bpm: 149,
     style: 'groove_clap',
-    densityBias: 1.04,
+    densityBias: 1.05,
+    chordBias: 1.32,
+    maxChordSize: 4,
+    preferredQuadFamily: 'center_square',
+    onsetSensitivity: 1.0,
     patternSeed: 14906,
     matchPatterns: [['apt.'], ['apt', 'bruno'], ['apt', 'rose']],
     jacket: { primary: '#ff2a9d', secondary: '#ff70b8', accent: '#00f0ff', bg: '#1c0a16', motif: 'prism' },
@@ -107,7 +149,11 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'DAOKO × 米津玄師',
     bpm: 96,
     style: 'firework_bloom',
-    densityBias: 0.86,
+    densityBias: 0.88,
+    chordBias: 1.12,
+    maxChordSize: 4,
+    preferredQuadFamily: 'bloom',
+    onsetSensitivity: 1.14,
     patternSeed: 9607,
     matchPatterns: [['打上花火'], ['uchiage', 'hanabi'], ['daoko', 'yonezu']],
     jacket: { primary: '#00e5ff', secondary: '#8b5cf6', accent: '#ffd15c', bg: '#081122', motif: 'ripple' },
@@ -119,6 +165,10 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     bpm: 170,
     style: 'rock_drive',
     densityBias: 1.12,
+    chordBias: 1.24,
+    maxChordSize: 4,
+    preferredQuadFamily: 'four_corners',
+    onsetSensitivity: 1.0,
     patternSeed: 17008,
     matchPatterns: [['突撃ラブハート'], ['fire bomber'], ['マクロス7', 'ラブハート'], ['マクロス７', 'ラブハート']],
     jacket: { primary: '#ff3b6b', secondary: '#ffd15c', accent: '#00f0ff', bg: '#1a0a10', motif: 'overdrive' },
@@ -129,9 +179,13 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '高橋洋子',
     bpm: 128,
     style: 'euro_anthem',
-    densityBias: 1.02,
+    densityBias: 1.04,
+    chordBias: 1.22,
+    maxChordSize: 4,
+    preferredQuadFamily: 'four_corners',
+    onsetSensitivity: 1.06,
     patternSeed: 12809,
-    matchPatterns: [['残酷な天使のテーゼ'], ['zankoku', 'tenshi'], ['cruel angel']],
+    matchPatterns: [['残酷な天使のテーゼ'], ['zankoku', 'tenshi'], ['cruel angel'], ['yoko takahashi']],
     jacket: { primary: '#8b5cf6', secondary: '#00f0ff', accent: '#2ef2a4', bg: '#120a20', motif: 'prism' },
   },
 ];

@@ -6,11 +6,19 @@ import type {
   PlayMode,
 } from '../types/game';
 
+/**
+ * Original Konami jubeat standard judgment windows (60fps exact frame multiples):
+ * - PERFECT: ±2.5 frames (±42 ms)
+ * - GREAT:   ±5.0 frames (±83 ms)
+ * - GOOD:    ±10.0 frames (±167 ms, preserves combo)
+ * - POOR:    ±15.0 frames (±250 ms, breaks combo)
+ * - MISS:    > +250 ms
+ */
 export const TIMING_WINDOWS = {
   PERFECT: 42,
-  GREAT: 85,
-  GOOD: 130,
-  POOR: 180,
+  GREAT: 83,
+  GOOD: 167,
+  POOR: 250,
 } as const;
 
 export const CLEAR_SCORE_THRESHOLD = 700000;
@@ -73,8 +81,8 @@ export interface ScoreSnapshot {
 
 /**
  * Evaluates a tap offset (tapTimeMs - noteTimeMs).
- * Returns null if the tap is too early to match this note (earlier than -180ms).
- * Returns 'MISS' if later than +180ms.
+ * Returns null if the tap is too early to match this note (earlier than -250ms).
+ * Returns 'MISS' if later than +250ms.
  */
 export function judgeDelta(deltaMs: number): JudgmentType | null {
   if (deltaMs < -TIMING_WINDOWS.POOR) return null;

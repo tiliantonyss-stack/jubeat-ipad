@@ -197,6 +197,7 @@ export class GameEngine {
       panel: bestNote.panel,
       judgment,
       createdPerfMs: performance.now(),
+      deltaMs: bestDelta,
     });
     this.emitHud(nowMs);
 

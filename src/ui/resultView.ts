@@ -6,6 +6,8 @@ import { drawMusicBar } from './musicBar';
 export interface ResultViewCallbacks {
   onRetry: () => void;
   onSongSelect: () => void;
+  onApplyDeviceOffset?: (newOffsetMs: number) => void;
+  onApplyTrackOffset?: (newTrackOffsetMs: number) => Promise<void>;
 }
 
 function formatResultScoreHtml(score: number): string {
@@ -15,20 +17,38 @@ function formatResultScoreHtml(score: number): string {
   return `<span class="score-dim">${padded.slice(0, firstNonZero)}</span><span class="score-lit">${padded.slice(firstNonZero)}</span>`;
 }
 
+function fmtSignedMs(ms: number): string {
+  return `${ms >= 0 ? '+' : ''}${ms}ms`;
+}
+
 export function renderResultView(
   container: HTMLElement,
   song: SongMeta,
   result: PlayResult,
+  currentDeviceOffsetMs: number,
   callbacks: ResultViewCallbacks,
 ): void {
+  const hitCount =
+    result.counts.PERFECT + result.counts.GREAT + result.counts.GOOD + result.counts.POOR;
+
   const avgHint =
-    result.counts.PERFECT + result.counts.GREAT + result.counts.GOOD + result.counts.POOR > 0
+    hitCount > 0
       ? result.avgDeltaMs === 0
         ? 'AVG TIMING: 0MS (DEAD-ON)'
         : result.avgDeltaMs > 0
-          ? `AVG TIMING: +${result.avgDeltaMs}MS LATE`
-          : `AVG TIMING: ${result.avgDeltaMs}MS EARLY`
+          ? `AVG TIMING: +${result.avgDeltaMs}MS SLOW`
+          : `AVG TIMING: ${result.avgDeltaMs}MS FAST`
       : 'AVG TIMING: --';
+
+  const canSuggestSync = hitCount >= 5 && Math.abs(result.avgDeltaMs) >= 15;
+  const suggestedDeviceOffset = Math.max(
+    -250,
+    Math.min(250, Math.round((currentDeviceOffsetMs + result.avgDeltaMs) / 5) * 5),
+  );
+  const suggestedTrackOffset = Math.max(
+    -250,
+    Math.min(250, Math.round((song.offsetMs + result.avgDeltaMs) / 5) * 5),
+  );
 
   container.innerHTML = `
     <div class="result-screen">
@@ -104,6 +124,34 @@ export function renderResultView(
           <span>${avgHint}</span>
         </div>
 
+        ${
+          canSuggestSync && (callbacks.onApplyDeviceOffset || callbacks.onApplyTrackOffset)
+            ? `<div class="sync-assist-bar" id="sync-assist-bar">
+                 <div class="sync-assist-copy">
+                   <strong>AUTO-SYNC SUGGESTION</strong> · Your taps averaged <strong>${fmtSignedMs(result.avgDeltaMs)}</strong> (${result.avgDeltaMs > 0 ? 'behind audio' : 'ahead of audio'}).
+                 </div>
+                 <div class="sync-assist-actions">
+                   ${
+                     callbacks.onApplyDeviceOffset && suggestedDeviceOffset !== currentDeviceOffsetMs
+                       ? `<button type="button" class="btn sync-apply-btn" id="btn-apply-device-sync">
+                            APPLY DEVICE SYNC (${fmtSignedMs(suggestedDeviceOffset)})
+                          </button>`
+                       : ''
+                   }
+                   ${
+                     song.source === 'custom' &&
+                     callbacks.onApplyTrackOffset &&
+                     suggestedTrackOffset !== song.offsetMs
+                       ? `<button type="button" class="btn" id="btn-apply-track-sync" style="font-size:11px;padding:6px 10px;">
+                            SAVE TRACK OFFSET (${fmtSignedMs(suggestedTrackOffset)})
+                          </button>`
+                       : ''
+                   }
+                 </div>
+               </div>`
+            : ''
+        }
+
         <div class="result-actions">
           <button class="btn" id="btn-back-select">MUSIC SELECT</button>
           <button class="btn btn-primary btn-lg" id="btn-play-again">PLAY AGAIN</button>
@@ -116,6 +164,25 @@ export function renderResultView(
   requestAnimationFrame(() => {
     drawMusicBar(barCanvas, result.musicBar, -1, false);
   });
+
+  const deviceSyncBtn = container.querySelector<HTMLButtonElement>('#btn-apply-device-sync');
+  if (deviceSyncBtn && callbacks.onApplyDeviceOffset) {
+    deviceSyncBtn.addEventListener('click', () => {
+      callbacks.onApplyDeviceOffset?.(suggestedDeviceOffset);
+      deviceSyncBtn.disabled = true;
+      deviceSyncBtn.textContent = `DEVICE SYNC APPLIED (${fmtSignedMs(suggestedDeviceOffset)})`;
+    });
+  }
+
+  const trackSyncBtn = container.querySelector<HTMLButtonElement>('#btn-apply-track-sync');
+  if (trackSyncBtn && callbacks.onApplyTrackOffset) {
+    trackSyncBtn.addEventListener('click', async () => {
+      trackSyncBtn.disabled = true;
+      trackSyncBtn.textContent = 'SAVING TO VAULT...';
+      await callbacks.onApplyTrackOffset?.(suggestedTrackOffset);
+      trackSyncBtn.textContent = `TRACK SYNC SAVED (${fmtSignedMs(suggestedTrackOffset)})`;
+    });
+  }
 
   container.querySelector('#btn-back-select')?.addEventListener('click', callbacks.onSongSelect);
   container.querySelector('#btn-play-again')?.addEventListener('click', callbacks.onRetry);

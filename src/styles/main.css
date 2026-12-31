@@ -1618,9 +1618,72 @@ input[type='file'] {
   color: var(--cyan);
 }
 
+.batch-chip.chip-pkg {
+  background: rgba(46, 242, 164, 0.18);
+  color: var(--emerald);
+  border: 1px solid rgba(46, 242, 164, 0.4);
+}
+
+.batch-chip.chip-vault {
+  background: rgba(139, 92, 246, 0.22);
+  color: #d6c2ff;
+  border: 1px solid rgba(139, 92, 246, 0.48);
+}
+
 .batch-chip.chip-chart {
   background: rgba(255, 209, 92, 0.16);
   color: var(--gold);
+}
+
+.import-policy-banner {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #cfe4ff;
+  background: linear-gradient(90deg, rgba(0, 240, 255, 0.1), rgba(139, 92, 246, 0.12));
+  border: 1px solid rgba(0, 240, 255, 0.32);
+  border-radius: 4px;
+  padding: 9px 11px;
+}
+
+.import-policy-banner strong {
+  color: var(--cyan);
+}
+
+.sync-assist-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(0, 240, 255, 0.1), rgba(255, 209, 92, 0.08));
+  border: 1px solid rgba(0, 240, 255, 0.42);
+}
+
+.sync-assist-copy {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #d8e9ff;
+}
+
+.sync-assist-copy strong {
+  color: var(--gold);
+}
+
+.sync-assist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sync-apply-btn {
+  font-size: 11px;
+  padding: 6px 11px;
+  border-color: var(--cyan);
+  background: rgba(0, 240, 255, 0.18);
+  color: #ffffff;
 }
 
 .batch-detail {

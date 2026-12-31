@@ -2,14 +2,17 @@ import type { JudgmentType, MarkerSkin, Note } from '../types/game';
 import { PANEL_KEY_LABELS, type PanelPressState } from './inputManager';
 import { drawJudgmentBurst, drawMarker, roundRectPath } from './markers';
 
-export const MARKER_APPROACH_MS = 620;
-export const MARKER_LATE_MS = 180;
-export const BURST_DURATION_MS = 330;
+// Original Konami jubeat 25-frame @ 30fps timing (BPM-independent fixed speed):
+// Frames 1..16 = 533ms linear approach; Frames 17..24 = 250ms active post-sound grace window
+export const MARKER_APPROACH_MS = 533;
+export const MARKER_LATE_MS = 250;
+export const BURST_DURATION_MS = 340;
 
 export interface ActiveBurst {
   panel: number;
   judgment: JudgmentType;
   createdPerfMs: number;
+  deltaMs?: number;
 }
 
 export interface RenderFrameState {
@@ -281,13 +284,13 @@ export class CanvasRenderer {
       drawMarker(ctx, state.markerSkin, x, y, cellSize, progress);
     }
 
-    // Post-hit crystalline judgment bursts
+    // Post-hit crystalline judgment bursts (with FAST / SLOW cue)
     for (let i = 0; i < state.bursts.length; i++) {
       const burst = state.bursts[i];
       const age = (nowPerf - burst.createdPerfMs) / BURST_DURATION_MS;
       if (age >= 0 && age < 1) {
         const { x, y } = cellRects[burst.panel];
-        drawJudgmentBurst(ctx, burst.judgment, x, y, cellSize, age);
+        drawJudgmentBurst(ctx, burst.judgment, x, y, cellSize, age, burst.deltaMs);
       }
     }
 
