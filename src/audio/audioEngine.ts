@@ -1,3 +1,11 @@
+/**
+ * Tiny valid 44-byte + 160-sample silent 8kHz mono PCM WAV as a data URI.
+ * Playing this via an <audio playsinline> element inside a user gesture forces iPadOS/iOS Safari
+ * (including Home Screen PWAs) out of the Silent-Mode-muted "ambient" category into "playback".
+ */
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private musicGain: GainNode | null = null;
@@ -5,6 +13,8 @@ export class AudioEngine {
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
   private sfxGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private iosAudioEl: HTMLAudioElement | null = null;
+  private iosPlaybackUnlocked = false;
 
   private activeSource: AudioBufferSourceNode | null = null;
   private previewSource: AudioBufferSourceNode | null = null;
@@ -16,6 +26,23 @@ export class AudioEngine {
   private playing = false;
   private musicVolume = 0.85;
   private sfxVolume = 0.75;
+
+  private ensureIosAudioElement(): HTMLAudioElement | null {
+    if (typeof document === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.iosAudioEl) {
+      const el = document.createElement('audio');
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.setAttribute('x-webkit-airplay', 'deny');
+      el.preload = 'auto';
+      el.loop = true;
+      el.muted = false;
+      el.volume = 0.01;
+      el.src = SILENT_WAV_DATA_URI;
+      this.iosAudioEl = el;
+    }
+    return this.iosAudioEl;
+  }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -50,9 +77,15 @@ export class AudioEngine {
     return this.ctx;
   }
 
-  /** Must be called synchronously inside a user gesture handler on iPad Safari. */
-  async unlock(): Promise<void> {
-    // Route iPadOS/iOS 17+ Safari Web Audio to 'playback' so Silent Mode does not mute music
+  private resumeIfNeeded(ctx: AudioContext): Promise<void> {
+    // Check !== 'running' (NOT just === 'suspended') to handle iPadOS Safari's 'interrupted' state!
+    if (ctx.state !== 'running') {
+      return ctx.resume().catch(() => undefined);
+    }
+    return Promise.resolve();
+  }
+
+  private activateIosPlaybackChannel(): void {
     try {
       const nav = navigator as Navigator & { audioSession?: { type: string } };
       if (nav.audioSession && nav.audioSession.type !== 'playback') {
@@ -62,9 +95,34 @@ export class AudioEngine {
       // Ignore on browsers without navigator.audioSession
     }
 
+    const el = this.ensureIosAudioElement();
+    if (el && el.paused) {
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          this.iosPlaybackUnlocked = true;
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  private deactivateIosKeepAlive(): void {
+    if (this.iosAudioEl && !this.iosAudioEl.paused && !this.playing && !this.previewPlaying) {
+      try {
+        this.iosAudioEl.pause();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  /** Must be called synchronously inside a user gesture handler (touchend/click) on iPad Safari. */
+  async unlock(): Promise<void> {
+    this.activateIosPlaybackChannel();
+
     const ctx = this.ensureContext();
-    // Trigger resume() and silent buffer kick SYNCHRONOUSLY before awaiting
-    const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+    const resumePromise = this.resumeIfNeeded(ctx);
+
     try {
       const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
       const src = ctx.createBufferSource();
@@ -74,7 +132,12 @@ export class AudioEngine {
     } catch {
       // Ignore if context is not yet ready
     }
+
     await resumePromise;
+  }
+
+  isUnlocked(): boolean {
+    return this.ctx !== null && this.ctx.state === 'running' && this.iosPlaybackUnlocked;
   }
 
   getSampleRate(): number {
@@ -102,22 +165,32 @@ export class AudioEngine {
 
   async decodeAudio(arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
     const ctx = this.ensureContext();
-    // Clone buffer because decodeAudioData detaches the passed ArrayBuffer
     const copy = arrayBuffer.slice(0);
-    return ctx.decodeAudioData(copy);
+    // Support both Promise-based and callback-based decodeAudioData on older Safari WebKit
+    return new Promise<AudioBuffer>((resolve, reject) => {
+      const maybePromise = ctx.decodeAudioData(
+        copy,
+        (decoded) => resolve(decoded),
+        (err) => reject(err ?? new Error('Failed to decode audio data')),
+      );
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {
+          // Rejection already handled via errorCallback
+        });
+      }
+    });
   }
 
   /**
    * Starts playing an AudioBuffer with an optional negative lead-in countdown in ms.
-   * For example, leadInMs = 1600 means songTimeMs starts at -1600 and audio begins at 0ms.
    */
   startSong(buffer: AudioBuffer, leadInMs = 1600): void {
     this.stopPreview();
     this.stop();
+    this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
+    void this.resumeIfNeeded(ctx);
+
     this.currentBuffer = buffer;
     const now = ctx.currentTime;
     const startDelaySec = Math.max(0.05, leadInMs / 1000);
@@ -138,14 +211,15 @@ export class AudioEngine {
     this.pausedSongMs = (this.ctx.currentTime - this.songZeroCtxTime) * 1000;
     this.disconnectActiveSource();
     this.playing = false;
+    this.deactivateIosKeepAlive();
   }
 
   resume(): void {
     if (this.playing || this.pausedSongMs === null || !this.currentBuffer) return;
+    this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
+    void this.resumeIfNeeded(ctx);
+
     const resumeLeadSec = 0.06;
     const now = ctx.currentTime;
     const pausedSec = this.pausedSongMs / 1000;
@@ -174,6 +248,7 @@ export class AudioEngine {
     this.currentBuffer = null;
     this.pausedSongMs = null;
     this.playing = false;
+    this.deactivateIosKeepAlive();
   }
 
   /**
@@ -181,10 +256,9 @@ export class AudioEngine {
    */
   playPreview(buffer: AudioBuffer, startSec = 0, durationSec = 10): void {
     this.stopPreview();
+    this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
+    void this.resumeIfNeeded(ctx);
 
     const safeStart = Math.max(0, Math.min(startSec, Math.max(0, buffer.duration - 2)));
     const actualDur = Math.max(1.5, Math.min(durationSec, buffer.duration - safeStart));
@@ -206,6 +280,7 @@ export class AudioEngine {
         this.previewSource = null;
         this.previewGain = null;
         this.previewPlaying = false;
+        this.deactivateIosKeepAlive();
       }
     };
     src.start(now, safeStart, actualDur);
@@ -231,6 +306,7 @@ export class AudioEngine {
       this.previewGain = null;
     }
     this.previewPlaying = false;
+    this.deactivateIosKeepAlive();
   }
 
   isPreviewPlaying(): boolean {
@@ -255,7 +331,6 @@ export class AudioEngine {
 
   /**
    * Returns current musical playback time in ms, compensated by hardware output latency and userOffsetMs.
-   * Positive userOffsetMs delays note timing (useful for Bluetooth speaker latency).
    */
   getSongTimeMs(userOffsetMs = 0): number {
     if (!this.ctx) return 0;
@@ -267,21 +342,16 @@ export class AudioEngine {
     return (this.ctx.currentTime - this.songZeroCtxTime) * 1000 - hwLatencyMs - userOffsetMs;
   }
 
-  /** Converts a song-relative timestamp (ms) into Web Audio context time (seconds). */
   songTimeMsToCtxTime(songTimeMs: number, userOffsetMs = 0): number {
     return this.songZeroCtxTime + (songTimeMs + userOffsetMs) / 1000;
   }
 
-  /**
-   * Returns normalized [0..1] live EQ spectrum levels from the music bus.
-   */
   getSpectrumLevels(barCount = 8): number[] {
     const out = new Array<number>(barCount).fill(0.12);
     if (!this.analyser || !this.freqBins || (!this.playing && !this.previewPlaying)) {
       return out;
     }
     this.analyser.getByteFrequencyData(this.freqBins);
-    // Focus on musically active lower-to-upper-mid bins (1..24)
     const usable = Math.min(this.freqBins.length, 24);
     const step = Math.max(1, Math.floor(usable / barCount));
     for (let i = 0; i < barCount; i++) {
@@ -297,14 +367,12 @@ export class AudioEngine {
     return out;
   }
 
-  /** Tactile bright acrylic panel switch tap SFX */
   playTapSfx(panel: number): void {
     if (this.sfxVolume <= 0.001) return;
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    void this.resumeIfNeeded(ctx);
     const now = ctx.currentTime;
 
-    // Subtle row-based tonal contour for tactile feel
     const row = Math.floor(panel / 4);
     const baseFreq = 920 + (3 - row) * 95;
 
@@ -322,7 +390,6 @@ export class AudioEngine {
     osc.start(now);
     osc.stop(now + 0.046);
 
-    // Crisp micro-click transient
     if (this.noiseBuffer) {
       const noise = ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
@@ -341,11 +408,10 @@ export class AudioEngine {
     }
   }
 
-  /** Crisp clap-assist sound (can be scheduled ahead on AudioContext time) */
   playClapSfx(whenCtxTime?: number): void {
     if (this.sfxVolume <= 0.001) return;
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    void this.resumeIfNeeded(ctx);
     const t = Math.max(ctx.currentTime, whenCtxTime ?? ctx.currentTime);
 
     if (this.noiseBuffer) {
@@ -380,10 +446,9 @@ export class AudioEngine {
     body.stop(t + 0.032);
   }
 
-  /** Clean metronome click for the interactive audio offset calibration wizard */
   playMetronomeClick(accent: boolean, whenCtxTime?: number): void {
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    void this.resumeIfNeeded(ctx);
     const t = Math.max(ctx.currentTime, whenCtxTime ?? ctx.currentTime);
 
     const osc = ctx.createOscillator();
@@ -401,11 +466,10 @@ export class AudioEngine {
     osc.stop(t + 0.06);
   }
 
-  /** Dramatic arcade power-down sound when Play Mode Life Gauge hits 0% */
   playStageFailSfx(): void {
     if (this.sfxVolume <= 0.001) return;
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    void this.resumeIfNeeded(ctx);
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
@@ -429,11 +493,10 @@ export class AudioEngine {
     osc.stop(now + 0.6);
   }
 
-  /** Short bright chord arpeggio played when opening the Result screen */
   playResultFanfare(cleared: boolean): void {
     if (this.sfxVolume <= 0.001) return;
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    void this.resumeIfNeeded(ctx);
     const now = ctx.currentTime + 0.04;
     const freqs = cleared ? [523.25, 659.25, 783.99, 1046.5] : [440, 392, 349.23, 329.63];
 

@@ -220,7 +220,7 @@ export function openSettingsModal(
     audio.setVolumes(draft.musicVolume, Math.max(0.3, draft.sfxVolume));
     audio.playResultFanfare(true);
     if (audioStatusHint) {
-      audioStatusHint.textContent = `AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) — played test chord!`;
+      audioStatusHint.textContent = `AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) · iOS Playback: ${audio.isUnlocked() ? 'UNLOCKED' : 'RETRY TAP'}`;
     }
   });
 

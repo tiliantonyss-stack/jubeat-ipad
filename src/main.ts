@@ -206,12 +206,20 @@ function showResult(song: SongMeta, difficulty: Difficulty, result: PlayResult):
 // Prevent iPad Safari double-tap zoom & pinch gesture interference
 document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
 
-// Pre-unlock Web Audio on the very first tap/click so iPad Safari is ready before START
-const earlyUnlock = () => {
-  void audio.unlock();
+// Persistent iPadOS Safari audio unlock on touchstart/touchend/click (recovers from 'interrupted' state too!)
+const ensureAudioUnlocked = () => {
+  if (!audio.isUnlocked()) {
+    void audio.unlock();
+  }
 };
-window.addEventListener('touchstart', earlyUnlock, { once: true, passive: true });
-window.addEventListener('pointerdown', earlyUnlock, { once: true });
+window.addEventListener('touchstart', ensureAudioUnlocked, { passive: true, capture: true });
+window.addEventListener('touchend', ensureAudioUnlocked, { passive: true, capture: true });
+window.addEventListener('click', ensureAudioUnlocked, { capture: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    void audio.unlock();
+  }
+});
 
 // Register offline PWA Service Worker
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
