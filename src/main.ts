@@ -20,6 +20,7 @@ audio.setVolumes(settings.musicVolume, settings.sfxVolume);
 
 let customSongs: SongMeta[] = [];
 const customBufferCache = new Map<string, AudioBuffer>();
+const customMediaUrlCache = new Map<string, string>();
 
 let selectedSongId = BUILT_IN_SONGS[0].meta.id;
 let selectedDifficulty: Difficulty = 'ADV';
@@ -33,25 +34,38 @@ function getAllSongs(): SongMeta[] {
 function showLoading(message: string): () => void {
   const el = document.createElement('div');
   el.className = 'loading-overlay';
-  el.innerHTML = `<div class="spinner"></div><div>${message}</div>`;
+  const spinner = document.createElement('div');
+  spinner.className = 'spinner';
+  const text = document.createElement('div');
+  text.textContent = message;
+  el.append(spinner, text);
   document.body.appendChild(el);
   return () => el.remove();
 }
 
-async function resolveAudioBuffer(song: SongMeta): Promise<AudioBuffer> {
+async function resolveAudioAsset(
+  song: SongMeta,
+): Promise<{ buffer: AudioBuffer; mediaUrl?: string }> {
   if (song.source === 'builtin') {
     const recipe = getBuiltInRecipe(song.id);
     if (!recipe) throw new Error(`Built-in synth recipe not found for "${song.id}".`);
-    return renderSynthTrack(recipe, audio.getSampleRate());
+    const buffer = await renderSynthTrack(recipe, audio.getSampleRate());
+    return { buffer };
   }
-  const cached = customBufferCache.get(song.id);
-  if (cached) return cached;
+  const cachedBuf = customBufferCache.get(song.id);
+  const cachedUrl = customMediaUrlCache.get(song.id);
+  if (cachedBuf && cachedUrl) {
+    return { buffer: cachedBuf, mediaUrl: cachedUrl };
+  }
 
   const record = await getCustomSong(song.id);
   if (!record) throw new Error(`Custom audio data not found for "${song.title}".`);
-  const decoded = await audio.decodeAudio(record.audioData);
+  const mediaUrl =
+    cachedUrl ?? URL.createObjectURL(new Blob([record.audioData], { type: record.mimeType || 'audio/mpeg' }));
+  customMediaUrlCache.set(song.id, mediaUrl);
+  const decoded = cachedBuf ?? (await audio.decodeAudio(record.audioData));
   customBufferCache.set(song.id, decoded);
-  return decoded;
+  return { buffer: decoded, mediaUrl };
 }
 
 async function playSongPreview(song: SongMeta): Promise<void> {
@@ -59,14 +73,14 @@ async function playSongPreview(song: SongMeta): Promise<void> {
   audio.stopPreview();
   try {
     await audio.unlock();
-    const buffer = await resolveAudioBuffer(song);
+    const { buffer, mediaUrl } = await resolveAudioAsset(song);
     if (reqId !== previewRequestId || activeGameplay) return;
     // Start built-in tracks right at the chorus (bar 12) or ~22% into custom songs for ~10s
     const startSec =
       song.source === 'builtin'
         ? Math.min(Math.max(0, buffer.duration - 10), (12 * 4 * 60) / song.bpm)
         : Math.min(Math.max(0, buffer.duration - 10), buffer.duration * 0.22);
-    audio.playPreview(buffer, startSec, 10);
+    audio.playPreview(buffer, startSec, 10, mediaUrl);
   } catch {
     // Ignore preview decode/autoplay failures silently
   }
@@ -143,6 +157,11 @@ function showSongSelect(): void {
       await deleteCustomSong(songId);
       customSongs = customSongs.filter((s) => s.id !== songId);
       customBufferCache.delete(songId);
+      const oldUrl = customMediaUrlCache.get(songId);
+      if (oldUrl) {
+        URL.revokeObjectURL(oldUrl);
+        customMediaUrlCache.delete(songId);
+      }
       showSongSelect();
     },
   });
@@ -157,7 +176,7 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
   await audio.unlock();
   const hideLoading = showLoading(`Preparing "${song.title}"...`);
   try {
-    const buffer = await resolveAudioBuffer(song);
+    const { buffer, mediaUrl } = await resolveAudioAsset(song);
     hideLoading();
 
     const chart = song.charts[difficulty];
@@ -188,7 +207,7 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
           },
         );
       },
-    });
+    }, mediaUrl);
   } catch (err) {
     hideLoading();
     alert(`Failed to start track: ${(err as Error).message}`);

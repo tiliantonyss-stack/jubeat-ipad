@@ -253,9 +253,9 @@ export function openSettingsModal(
   const calReadout = backdrop.querySelector<HTMLElement>('#cal-readout')!;
   const calApplyBtn = backdrop.querySelector<HTMLButtonElement>('#cal-apply')!;
 
-  const BEAT_SEC = 0.5; // 120 BPM
+  const BEAT_MS = 500; // 120 BPM
   let calRunning = false;
-  let calOriginCtxTime = 0;
+  let calOriginPerfMs = 0;
   let calNextBeatIdx = 0;
   let calTimerId: number | null = null;
   let calVisualRaf: number | null = null;
@@ -279,7 +279,6 @@ export function openSettingsModal(
 
   const startCalibration = async () => {
     await audio.unlock();
-    const ctx = audio.getContext();
     calRunning = true;
     calSamples = [];
     measuredOffsetMs = null;
@@ -288,28 +287,25 @@ export function openSettingsModal(
     calToggleBtn.textContent = 'STOP CLICK';
     calReadout.textContent = 'Listening... Tap steadily on each click (0 / 8 taps)';
 
-    calOriginCtxTime = ctx.currentTime + 0.15;
+    calOriginPerfMs = performance.now() + 120;
     calNextBeatIdx = 0;
 
-    const scheduleAhead = () => {
+    calTimerId = window.setInterval(() => {
       if (!calRunning) return;
-      const now = ctx.currentTime;
-      while (calOriginCtxTime + calNextBeatIdx * BEAT_SEC < now + 0.25) {
-        const beatTime = calOriginCtxTime + calNextBeatIdx * BEAT_SEC;
-        audio.playMetronomeClick(calNextBeatIdx % 4 === 0, beatTime);
+      const now = performance.now();
+      const beatTime = calOriginPerfMs + calNextBeatIdx * BEAT_MS;
+      if (now >= beatTime - 10) {
+        audio.playMetronomeClick(calNextBeatIdx % 4 === 0);
         calNextBeatIdx++;
       }
-    };
-
-    scheduleAhead();
-    calTimerId = window.setInterval(scheduleAhead, 60);
+    }, 15);
 
     const flashLoop = () => {
       if (!calRunning) return;
-      const elapsed = ctx.currentTime - calOriginCtxTime;
-      if (elapsed >= -0.04) {
-        const phase = ((elapsed % BEAT_SEC) + BEAT_SEC) % BEAT_SEC;
-        const nearBeat = phase < 0.08 || phase > BEAT_SEC - 0.04;
+      const elapsed = performance.now() - calOriginPerfMs;
+      if (elapsed >= -40) {
+        const phase = ((elapsed % BEAT_MS) + BEAT_MS) % BEAT_MS;
+        const nearBeat = phase < 80 || phase > BEAT_MS - 35;
         calTapBtn.classList.toggle('beat-flash', nearBeat);
       }
       calVisualRaf = requestAnimationFrame(flashLoop);
@@ -319,10 +315,9 @@ export function openSettingsModal(
 
   const recordCalibrationTap = () => {
     if (!calRunning) return;
-    const ctx = audio.getContext();
-    const elapsed = ctx.currentTime - calOriginCtxTime;
-    const nearestBeat = Math.round(elapsed / BEAT_SEC);
-    const deltaMs = (elapsed - nearestBeat * BEAT_SEC) * 1000;
+    const elapsed = performance.now() - calOriginPerfMs;
+    const nearestBeat = Math.round(elapsed / BEAT_MS);
+    const deltaMs = elapsed - nearestBeat * BEAT_MS;
     if (Math.abs(deltaMs) > 240) return;
 
     calSamples.push(deltaMs);

@@ -5,8 +5,12 @@ import type { JacketPalette, SongMeta } from '../types/game';
  * a clean procedural cyber SVG jacket for user-imported custom songs.
  */
 export function renderSongJacket(song: Pick<SongMeta, 'title' | 'jacket' | 'jacketUrl'>): string {
-  if (song.jacketUrl) {
-    const safeAlt = song.title.replace(/"/g, '&quot;');
+  if (song.jacketUrl && /^\.\/assets\/[a-zA-Z0-9_./-]+$/.test(song.jacketUrl)) {
+    const safeAlt = song.title
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
     return `<img src="${song.jacketUrl}" alt="${safeAlt}" draggable="false" />`;
   }
   return renderJacketSvg(song.jacket, song.title);

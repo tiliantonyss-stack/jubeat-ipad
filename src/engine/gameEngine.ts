@@ -31,7 +31,7 @@ export interface GameSessionCallbacks {
 }
 
 const LEAD_IN_MS = 1800;
-const CLAP_LOOKAHEAD_MS = 140;
+const CLAP_WINDOW_MS = 22;
 
 export class GameEngine {
   private audio: AudioEngine;
@@ -88,7 +88,7 @@ export class GameEngine {
     this.audio.setVolumes(settings.musicVolume, settings.sfxVolume);
   }
 
-  start(audioBuffer: AudioBuffer): void {
+  start(audioBuffer: AudioBuffer, mediaUrl?: string): void {
     this.stop();
     this.scoring = createScoringState(
       this.chart.notes,
@@ -112,7 +112,7 @@ export class GameEngine {
     );
 
     this.audio.setVolumes(this.settings.musicVolume, this.settings.sfxVolume);
-    this.audio.startSong(audioBuffer, LEAD_IN_MS);
+    this.audio.startSong(audioBuffer, LEAD_IN_MS, mediaUrl);
     this.input.setEnabled(true);
 
     this.emitHud(-LEAD_IN_MS);
@@ -237,18 +237,16 @@ export class GameEngine {
 
   private scheduleClapAssist(nowMs: number): void {
     if (!this.settings.clapAssistEnabled || this.paused) return;
-    const totalOffset = this.settings.audioOffsetMs + this.song.offsetMs;
+    let clappedThisFrame = false;
     for (let i = 0; i < this.chart.notes.length; i++) {
       const note = this.chart.notes[i];
       if (this.clappedNoteIds.has(note.id)) continue;
       const untilMs = note.timeMs - nowMs;
-      if (untilMs > CLAP_LOOKAHEAD_MS) break;
-      if (untilMs >= -25) {
-        this.clappedNoteIds.add(note.id);
-        const ctxTime = this.audio.songTimeMsToCtxTime(note.timeMs, totalOffset);
-        this.audio.playClapSfx(ctxTime);
-      } else {
-        this.clappedNoteIds.add(note.id);
+      if (untilMs > CLAP_WINDOW_MS) break;
+      this.clappedNoteIds.add(note.id);
+      if (untilMs >= -35 && !clappedThisFrame) {
+        clappedThisFrame = true;
+        this.audio.playClapSfx();
       }
     }
   }

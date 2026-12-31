@@ -215,7 +215,8 @@ export function renderSongSelectView(
     if (stageEl && gridEl) {
       const fitMatrix = () => {
         const rect = stageEl.getBoundingClientRect();
-        const sq = Math.floor(Math.min(rect.width, rect.height));
+        const maxW = Math.min(rect.width, document.documentElement.clientWidth - 16);
+        const sq = Math.floor(Math.min(maxW, rect.height));
         if (sq > 200) {
           gridEl.style.width = `${sq}px`;
           gridEl.style.height = `${sq}px`;

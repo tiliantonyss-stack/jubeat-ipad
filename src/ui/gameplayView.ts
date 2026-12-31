@@ -34,6 +34,7 @@ export function mountGameplayView(
   chart: Chart,
   settings: UserSettings,
   callbacks: GameplayViewCallbacks,
+  mediaUrl?: string,
 ): GameplayViewHandle {
   container.innerHTML = `
     <div class="gameplay-screen">
@@ -150,7 +151,8 @@ export function mountGameplayView(
 
   const resizePlayfield = () => {
     const rect = stageEl.getBoundingClientRect();
-    const maxSquare = Math.floor(Math.min(rect.width, rect.height));
+    const maxW = Math.min(rect.width, document.documentElement.clientWidth - 16);
+    const maxSquare = Math.floor(Math.min(maxW, rect.height));
     if (maxSquare > 120) {
       engine.resize(maxSquare);
     }
@@ -199,7 +201,7 @@ export function mountGameplayView(
     });
   });
 
-  engine.start(audioBuffer);
+  engine.start(audioBuffer, mediaUrl);
 
   let destroyed = false;
   const cleanup = () => {
