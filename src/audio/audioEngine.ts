@@ -1,10 +1,48 @@
 /**
- * Tiny valid 44-byte + 160-sample silent 8kHz mono PCM WAV as a data URI.
- * Playing this via an <audio playsinline> element inside a user gesture forces iPadOS/iOS Safari
- * (including Home Screen PWAs) out of the Silent-Mode-muted "ambient" category into "playback".
+ * Builds a spec-valid 16-bit mono PCM WAV Blob URL (Apple AVFoundation rejects 1-sample WAVs).
+ * Used to switch iPadOS Safari (including Home Screen PWAs & Silent Mode) into Media Playback session.
  */
-const SILENT_WAV_DATA_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+function createWavBlobUrl(durationSec: number, freqHz = 0, gain = 0): string {
+  const sampleRate = 22050;
+  const numSamples = Math.max(2205, Math.floor(sampleRate * durationSec));
+  const dataBytes = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  if (freqHz > 0 && gain > 0) {
+    for (let i = 0; i < numSamples; i++) {
+      const t = i / sampleRate;
+      const env = Math.min(1, i / 180) * Math.exp(-t * 8);
+      const sample = Math.max(-1, Math.min(1, Math.sin(2 * Math.PI * freqHz * t) * gain * env));
+      view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+    }
+  } else {
+    // Non-zero imperceptible dither (+/-1 LSB = -90dB) prevents iOS hardware from optimizing away pure zeros
+    for (let i = 0; i < numSamples; i++) {
+      view.setInt16(44 + i * 2, i % 2 === 0 ? 1 : -1, true);
+    }
+  }
+
+  return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+}
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -14,7 +52,10 @@ export class AudioEngine {
   private sfxGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private iosAudioEl: HTMLAudioElement | null = null;
+  private iosSilentBlobUrl: string | null = null;
+  private iosTestToneBlobUrl: string | null = null;
   private iosPlaybackUnlocked = false;
+  private lastIosAudioError = '';
 
   private activeSource: AudioBufferSourceNode | null = null;
   private previewSource: AudioBufferSourceNode | null = null;
@@ -30,15 +71,20 @@ export class AudioEngine {
   private ensureIosAudioElement(): HTMLAudioElement | null {
     if (typeof document === 'undefined' || typeof Audio === 'undefined') return null;
     if (!this.iosAudioEl) {
+      if (!this.iosSilentBlobUrl) {
+        this.iosSilentBlobUrl = createWavBlobUrl(0.6, 0, 0);
+      }
       const el = document.createElement('audio');
       el.setAttribute('playsinline', '');
       el.setAttribute('webkit-playsinline', '');
       el.setAttribute('x-webkit-airplay', 'deny');
+      el.style.display = 'none';
       el.preload = 'auto';
       el.loop = true;
       el.muted = false;
-      el.volume = 0.01;
-      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 0.05;
+      el.src = this.iosSilentBlobUrl;
+      document.body.appendChild(el);
       this.iosAudioEl = el;
     }
     return this.iosAudioEl;
@@ -85,7 +131,7 @@ export class AudioEngine {
     return Promise.resolve();
   }
 
-  private activateIosPlaybackChannel(): void {
+  private activateIosPlaybackChannel(): Promise<void> {
     try {
       const nav = navigator as Navigator & { audioSession?: { type: string } };
       if (nav.audioSession && nav.audioSession.type !== 'playback') {
@@ -97,13 +143,26 @@ export class AudioEngine {
 
     const el = this.ensureIosAudioElement();
     if (el && el.paused) {
-      const p = el.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          this.iosPlaybackUnlocked = true;
-        }).catch(() => undefined);
+      try {
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          return p
+            .then(() => {
+              this.iosPlaybackUnlocked = true;
+              this.lastIosAudioError = '';
+            })
+            .catch((err: unknown) => {
+              this.lastIosAudioError = err instanceof Error ? err.name : 'Blocked';
+            });
+        }
+        this.iosPlaybackUnlocked = true;
+      } catch (err) {
+        this.lastIosAudioError = err instanceof Error ? err.name : 'Error';
       }
+    } else if (el && !el.paused) {
+      this.iosPlaybackUnlocked = true;
     }
+    return Promise.resolve();
   }
 
   private deactivateIosKeepAlive(): void {
@@ -118,7 +177,7 @@ export class AudioEngine {
 
   /** Must be called synchronously inside a user gesture handler (touchend/click) on iPad Safari. */
   async unlock(): Promise<void> {
-    this.activateIosPlaybackChannel();
+    const iosPromise = this.activateIosPlaybackChannel();
 
     const ctx = this.ensureContext();
     const resumePromise = this.resumeIfNeeded(ctx);
@@ -133,7 +192,29 @@ export class AudioEngine {
       // Ignore if context is not yet ready
     }
 
-    await resumePromise;
+    await Promise.all([iosPromise, resumePromise]);
+  }
+
+  /** Plays a short HTML5 <audio> diagnostic chime to verify iPad speaker output directly */
+  async playHtmlAudioTestBeep(): Promise<boolean> {
+    if (typeof Audio === 'undefined') return false;
+    try {
+      if (!this.iosTestToneBlobUrl) {
+        this.iosTestToneBlobUrl = createWavBlobUrl(0.32, 660, 0.45);
+      }
+      const beep = new Audio(this.iosTestToneBlobUrl);
+      beep.setAttribute('playsinline', '');
+      beep.volume = Math.max(0.35, this.sfxVolume);
+      await beep.play();
+      return true;
+    } catch (err) {
+      this.lastIosAudioError = err instanceof Error ? err.name : 'PlayFailed';
+      return false;
+    }
+  }
+
+  getLastIosAudioError(): string {
+    return this.lastIosAudioError;
   }
 
   isUnlocked(): boolean {
@@ -187,7 +268,7 @@ export class AudioEngine {
   startSong(buffer: AudioBuffer, leadInMs = 1600): void {
     this.stopPreview();
     this.stop();
-    this.activateIosPlaybackChannel();
+    void this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
     void this.resumeIfNeeded(ctx);
 
@@ -216,7 +297,7 @@ export class AudioEngine {
 
   resume(): void {
     if (this.playing || this.pausedSongMs === null || !this.currentBuffer) return;
-    this.activateIosPlaybackChannel();
+    void this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
     void this.resumeIfNeeded(ctx);
 
@@ -256,7 +337,7 @@ export class AudioEngine {
    */
   playPreview(buffer: AudioBuffer, startSec = 0, durationSec = 10): void {
     this.stopPreview();
-    this.activateIosPlaybackChannel();
+    void this.activateIosPlaybackChannel();
     const ctx = this.ensureContext();
     void this.resumeIfNeeded(ctx);
 

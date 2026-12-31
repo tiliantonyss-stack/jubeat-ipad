@@ -219,8 +219,10 @@ export function openSettingsModal(
     await audio.unlock();
     audio.setVolumes(draft.musicVolume, Math.max(0.3, draft.sfxVolume));
     audio.playResultFanfare(true);
+    const htmlOk = await audio.playHtmlAudioTestBeep();
     if (audioStatusHint) {
-      audioStatusHint.textContent = `AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) · iOS Playback: ${audio.isUnlocked() ? 'UNLOCKED' : 'RETRY TAP'}`;
+      const errNote = audio.getLastIosAudioError() ? ` (${audio.getLastIosAudioError()})` : '';
+      audioStatusHint.textContent = `AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) · iOS Playback: ${audio.isUnlocked() ? 'UNLOCKED' : 'BLOCKED' + errNote} · HTML Audio: ${htmlOk ? 'OK' : 'FAIL'}`;
     }
   });
 
