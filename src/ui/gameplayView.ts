@@ -87,6 +87,9 @@ export function mountGameplayView(
 
       <main class="playfield-stage" id="playfield-stage">
         <canvas class="playfield-canvas" id="playfield-canvas"></canvas>
+        <button type="button" class="audio-resume-pill" id="btn-audio-resume" style="display:none;">
+          TAP TO ENABLE AUDIO
+        </button>
       </main>
     </div>
 
@@ -111,7 +114,13 @@ export function mountGameplayView(
   const eqFills = Array.from(container.querySelectorAll<HTMLElement>('#hud-eq .eq-col i'));
   const stageEl = container.querySelector<HTMLElement>('#playfield-stage')!;
   const playfieldCanvas = container.querySelector<HTMLCanvasElement>('#playfield-canvas')!;
+  const audioResumeBtn = container.querySelector<HTMLButtonElement>('#btn-audio-resume');
   const pauseModal = container.querySelector<HTMLElement>('#pause-modal')!;
+
+  audioResumeBtn?.addEventListener('click', () => {
+    audio.retryPlaybackFromGesture();
+    audioResumeBtn.style.display = 'none';
+  });
 
   let isPaused = false;
   let lastHudDrawPerf = 0;
@@ -141,6 +150,10 @@ export function mountGameplayView(
       const levels = audio.getSpectrumLevels(eqFills.length);
       for (let i = 0; i < eqFills.length; i++) {
         eqFills[i].style.height = `${Math.round(levels[i] * 100)}%`;
+      }
+
+      if (audioResumeBtn) {
+        audioResumeBtn.style.display = !isPaused && audio.isPlaybackStalled() ? 'inline-flex' : 'none';
       }
     },
     onComplete: (result) => {

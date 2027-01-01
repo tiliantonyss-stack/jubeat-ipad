@@ -10,7 +10,12 @@ import {
   updateVaultTrackOffset,
 } from './charts/patternResolver';
 import { loadSettings, saveSettings } from './storage/settingsStore';
-import { deleteCustomSong, getCustomSong, listCustomSongs, saveCustomSong } from './storage/customSongDb';
+import {
+  deleteCustomSong,
+  getCustomSong,
+  listCustomSongMetas,
+  saveCustomSong,
+} from './storage/customSongDb';
 import { renderSongSelectView, type SongSelectHandle } from './ui/songSelectView';
 import { mountGameplayView, type GameplayViewHandle } from './ui/gameplayView';
 import { renderResultView } from './ui/resultView';
@@ -23,17 +28,74 @@ let settings: UserSettings = loadSettings();
 audio.setVolumes(settings.musicVolume, settings.sfxVolume);
 
 let customSongs: SongMeta[] = [];
-const customBufferCache = new Map<string, AudioBuffer>();
+
+/**
+ * Strict single-entry AudioBuffer cache (keeps ONLY the active/last-played custom song in RAM
+ * so iPad Safari never accumulates ~700MB of decoded PCM across multi-song libraries).
+ */
+let cachedCustomBufferId: string | null = null;
+let cachedCustomBuffer: AudioBuffer | null = null;
+
+function getCachedCustomBuffer(songId: string): AudioBuffer | null {
+  return cachedCustomBufferId === songId ? cachedCustomBuffer : null;
+}
+
+function setCachedCustomBuffer(songId: string, buffer: AudioBuffer): void {
+  cachedCustomBufferId = songId;
+  cachedCustomBuffer = buffer;
+}
+
+function clearCachedCustomBuffer(songId?: string): void {
+  if (!songId || cachedCustomBufferId === songId) {
+    cachedCustomBufferId = null;
+    cachedCustomBuffer = null;
+  }
+}
+
+/**
+ * Small LRU media Blob URL cache (max 4 entries) for instant Song Select demo previews
+ * without retaining every imported song's binary file in memory at startup.
+ */
+const MAX_MEDIA_URL_CACHE = 4;
 const customMediaUrlCache = new Map<string, string>();
+let activeMediaUrlSongId: string | null = null;
+
+function setCachedMediaUrl(songId: string, url: string): void {
+  if (customMediaUrlCache.has(songId)) {
+    const prev = customMediaUrlCache.get(songId)!;
+    if (prev !== url) URL.revokeObjectURL(prev);
+    customMediaUrlCache.delete(songId);
+  }
+  customMediaUrlCache.set(songId, url);
+  while (customMediaUrlCache.size > MAX_MEDIA_URL_CACHE) {
+    const oldestKey = Array.from(customMediaUrlCache.keys()).find(
+      (k) => k !== songId && k !== activeMediaUrlSongId,
+    );
+    if (!oldestKey) break;
+    const oldUrl = customMediaUrlCache.get(oldestKey);
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    customMediaUrlCache.delete(oldestKey);
+  }
+}
+
+function clearCachedMediaUrl(songId: string): void {
+  const oldUrl = customMediaUrlCache.get(songId);
+  if (oldUrl) {
+    URL.revokeObjectURL(oldUrl);
+    customMediaUrlCache.delete(songId);
+  }
+}
 
 let selectedSongId = BUILT_IN_SONGS[0].meta.id;
 let selectedDifficulty: Difficulty = 'ADV';
 let activeGameplay: GameplayViewHandle | null = null;
+let gameplayStarting = false;
 let activeSongSelect: SongSelectHandle | null = null;
 let previewRequestId = 0;
 let previewSongId: string | null = null;
 let previewState: PreviewAudioState = 'idle';
 let backgroundTaskLabel: string | null = null;
+let backgroundUpgradeRunning = false;
 
 function setDemoStatus(songId: string | null, state: PreviewAudioState): void {
   previewSongId = songId;
@@ -71,7 +133,7 @@ function showLoading(message: string): () => void {
 }
 
 /**
- * Full decoded AudioBuffer asset (used for sample-exact gameplay WAV rendering).
+ * Full decoded AudioBuffer asset (used for sample-exact gameplay playback).
  */
 async function resolveAudioAsset(
   song: SongMeta,
@@ -82,53 +144,62 @@ async function resolveAudioAsset(
     const buffer = await renderSynthTrack(recipe, audio.getSampleRate());
     return { buffer };
   }
-  const cachedBuf = customBufferCache.get(song.id);
+
+  const cachedBuf = getCachedCustomBuffer(song.id);
   const cachedUrl = customMediaUrlCache.get(song.id);
   if (cachedBuf && cachedUrl) {
+    activeMediaUrlSongId = song.id;
     return { buffer: cachedBuf, mediaUrl: cachedUrl };
   }
 
   const record = await getCustomSong(song.id);
   if (!record) throw new Error(`Custom audio data not found for "${song.title}".`);
-  const mediaUrl =
-    cachedUrl ?? URL.createObjectURL(new Blob([record.audioData], { type: record.mimeType || 'audio/mpeg' }));
-  customMediaUrlCache.set(song.id, mediaUrl);
+
+  let mediaUrl = cachedUrl;
+  if (!mediaUrl) {
+    mediaUrl = URL.createObjectURL(
+      new Blob([record.audioData], { type: record.mimeType || 'audio/mpeg' }),
+    );
+    activeMediaUrlSongId = song.id;
+    setCachedMediaUrl(song.id, mediaUrl);
+  }
+
   const decoded = cachedBuf ?? (await audio.decodeAudio(record.audioData));
-  customBufferCache.set(song.id, decoded);
+  setCachedCustomBuffer(song.id, decoded);
   return { buffer: decoded, mediaUrl };
 }
 
 /**
  * Fast non-blocking demo preview on Song Select:
- * - Custom songs start IMMEDIATELY from cached media Blob URL (0ms decode wait!).
- * - Built-in tracks render their synth buffer cleanly while displaying a small loading icon
- *   on Song Select until audio physically starts playing!
+ * - Custom songs stream from a lightweight Blob URL (or cached Web Audio buffer on Android/Desktop).
+ * - Built-in tracks render their synth buffer cleanly while displaying a small loading spinner.
  */
 async function playSongPreview(song: SongMeta): Promise<void> {
   const reqId = ++previewRequestId;
   audio.stopPreview();
   setDemoStatus(song.id, 'loading');
+  audio.primeForPlayback();
 
   try {
     if (song.source === 'custom') {
-      // Fast path: if Blob URL is already cached, play IMMEDIATELY inside user tap stack!
+      const cachedBuf = getCachedCustomBuffer(song.id);
       let mediaUrl = customMediaUrlCache.get(song.id);
       if (!mediaUrl) {
         const record = await getCustomSong(song.id);
-        if (reqId !== previewRequestId || activeGameplay || !record) {
+        if (reqId !== previewRequestId || activeGameplay || gameplayStarting || !record) {
           if (reqId === previewRequestId) setDemoStatus(null, 'idle');
           return;
         }
         mediaUrl = URL.createObjectURL(
           new Blob([record.audioData], { type: record.mimeType || 'audio/mpeg' }),
         );
-        customMediaUrlCache.set(song.id, mediaUrl);
+        activeMediaUrlSongId = song.id;
+        setCachedMediaUrl(song.id, mediaUrl);
       }
 
-      if (reqId !== previewRequestId || activeGameplay) return;
+      if (reqId !== previewRequestId || activeGameplay || gameplayStarting) return;
       const durationSec = Math.max(12, (song.durationMs || 180000) / 1000);
       const startSec = Math.min(Math.max(0, durationSec - 10), durationSec * 0.22);
-      const cachedBuf = customBufferCache.get(song.id) ?? null;
       audio.playPreview(cachedBuf, startSec, 10, mediaUrl, durationSec);
       return;
     }
@@ -136,7 +207,7 @@ async function playSongPreview(song: SongMeta): Promise<void> {
     // Built-in synthesized track
     await audio.unlock();
     const { buffer } = await resolveAudioAsset(song);
-    if (reqId !== previewRequestId || activeGameplay) {
+    if (reqId !== previewRequestId || activeGameplay || gameplayStarting) {
       if (reqId === previewRequestId) setDemoStatus(null, 'idle');
       return;
     }
@@ -150,6 +221,8 @@ async function playSongPreview(song: SongMeta): Promise<void> {
 }
 
 function showSongSelect(): void {
+  gameplayStarting = false;
+  activeMediaUrlSongId = null;
   if (activeGameplay) {
     activeGameplay.destroy();
     activeGameplay = null;
@@ -173,6 +246,8 @@ function showSongSelect(): void {
     audio,
     {
       onPlay: (song, difficulty, mode: PlayMode) => {
+        // Prime audio synchronously inside the START button gesture stack!
+        audio.primeForPlayback();
         previewRequestId++;
         audio.stopPreview();
         setDemoStatus(null, 'idle');
@@ -182,7 +257,8 @@ function showSongSelect(): void {
           settings = { ...settings, playMode: mode };
           saveSettings(settings);
         }
-        void startSong(song, difficulty);
+        const latestSong = getAllSongs().find((s) => s.id === song.id) ?? song;
+        void startSong(latestSong, difficulty);
       },
       onSelectSong: (song) => {
         selectedSongId = song.id;
@@ -216,18 +292,16 @@ function showSongSelect(): void {
         openImportModal(audio, customSongs, (importedItems) => {
           if (importedItems.length === 0) return;
           const replacedIds = new Set(
-            importedItems.map((item) => item.replacedExistingId).filter((v): v is string => Boolean(v)),
+            importedItems
+              .map((item) => item.replacedExistingId)
+              .filter((v): v is string => Boolean(v)),
           );
           const newMetas = importedItems.map((item) => item.meta);
           for (const item of importedItems) {
-            customBufferCache.set(item.meta.id, item.buffer);
-            // Clear stale mediaUrl if replaced
-            const staleUrl = customMediaUrlCache.get(item.meta.id);
-            if (staleUrl) {
-              URL.revokeObjectURL(staleUrl);
-              customMediaUrlCache.delete(item.meta.id);
-            }
+            clearCachedMediaUrl(item.meta.id);
           }
+          // Keep ONLY the first imported song's buffer warm in single-entry cache
+          setCachedCustomBuffer(importedItems[0].meta.id, importedItems[0].buffer);
           customSongs = [...newMetas, ...customSongs.filter((s) => !replacedIds.has(s.id))];
           selectedSongId = newMetas[0].id;
           showSongSelect();
@@ -243,21 +317,23 @@ function showSongSelect(): void {
         setDemoStatus(null, 'idle');
         await deleteCustomSong(songId);
         customSongs = customSongs.filter((s) => s.id !== songId);
-        customBufferCache.delete(songId);
-        const oldUrl = customMediaUrlCache.get(songId);
-        if (oldUrl) {
-          URL.revokeObjectURL(oldUrl);
-          customMediaUrlCache.delete(songId);
-        }
+        clearCachedCustomBuffer(songId);
+        clearCachedMediaUrl(songId);
         showSongSelect();
       },
     },
     { songId: previewSongId, state: previewState },
     backgroundTaskLabel,
   );
+
+  // Resume background v4 upgrades cleanly whenever returning to Song Select if any remain
+  scheduleBackgroundUpgradeIfNeeded();
 }
 
 async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> {
+  gameplayStarting = true;
+  audio.primeForPlayback();
+
   if (activeSongSelect) {
     activeSongSelect.destroy();
     activeSongSelect = null;
@@ -270,21 +346,23 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
   await audio.unlock();
   const hideLoading = showLoading(`Preparing "${song.title}"...`);
   try {
-    const { buffer, mediaUrl } = await resolveAudioAsset(song);
+    const latestSong = getAllSongs().find((s) => s.id === song.id) ?? song;
+    const { buffer, mediaUrl } = await resolveAudioAsset(latestSong);
     hideLoading();
 
-    const chart = song.charts[difficulty];
+    const chart = latestSong.charts[difficulty];
+    gameplayStarting = false;
     activeGameplay = mountGameplayView(
       appEl,
       audio,
       buffer,
-      song,
+      latestSong,
       chart,
       settings,
       {
         onComplete: (result: PlayResult) => {
           activeGameplay = null;
-          showResult(song, difficulty, result);
+          showResult(latestSong, difficulty, result);
         },
         onQuit: () => {
           activeGameplay = null;
@@ -292,7 +370,7 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
         },
         onRetry: () => {
           activeGameplay = null;
-          void startSong(song, difficulty);
+          void startSong(latestSong, difficulty);
         },
         onOpenSettings: (onClosed) => {
           openSettingsModal(
@@ -312,6 +390,7 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
       mediaUrl,
     );
   } catch (err) {
+    gameplayStarting = false;
     hideLoading();
     alert(`Failed to start track: ${(err as Error).message}`);
     showSongSelect();
@@ -321,6 +400,7 @@ async function startSong(song: SongMeta, difficulty: Difficulty): Promise<void> 
 function showResult(song: SongMeta, difficulty: Difficulty, result: PlayResult): void {
   renderResultView(appEl, song, result, settings.audioOffsetMs, {
     onRetry: () => {
+      audio.primeForPlayback();
       const latestSong = getAllSongs().find((s) => s.id === song.id) ?? song;
       void startSong(latestSong, difficulty);
     },
@@ -349,14 +429,14 @@ function showResult(song: SongMeta, difficulty: Difficulty, result: PlayResult):
 // Prevent iPad Safari double-tap zoom & pinch gesture interference
 document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
 
-// Persistent iPadOS Safari audio unlock on touchstart/touchend/click
+// Persistent cross-platform audio unlock on first user interaction (serialized inside AudioEngine)
 const ensureAudioUnlocked = () => {
   if (!audio.isUnlocked()) {
     void audio.unlock();
   }
 };
+window.addEventListener('pointerdown', ensureAudioUnlocked, { passive: true, capture: true });
 window.addEventListener('touchstart', ensureAudioUnlocked, { passive: true, capture: true });
-window.addEventListener('touchend', ensureAudioUnlocked, { passive: true, capture: true });
 window.addEventListener('click', ensureAudioUnlocked, { capture: true });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -372,17 +452,21 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 }
 
 /**
- * Upgrades older imported songs to v3 onset-locked multi-button patterns.
- * - On app startup (blockingOverlay = false): runs gently in the background without locking Song Select!
- * - On manual "RE-ANALYZE" click (blockingOverlay = true): shows explicit modal progress overlay.
+ * Memory-safe v4 background/manual track upgrader:
+ * - Reads only lightweight metadata up front (via IndexedDB cursor), then fetches, decodes,
+ *   analyzes, saves, and IMMEDIATELY releases ONE track at a time (never pinning decoded PCM
+ *   in RAM — cuts peak iPad Safari memory by ~10x during multi-song upgrades!).
  */
 async function upgradeAllCustomSongs(forceAll = false, blockingOverlay = false): Promise<number> {
-  const records = await listCustomSongs();
-  const targets = records.filter(
-    (r) => forceAll || (r.meta.chartVersion ?? 0) < CURRENT_CHART_VERSION,
-  );
-  if (targets.length === 0) return 0;
+  if (backgroundUpgradeRunning && !blockingOverlay) return 0;
 
+  const metas = await listCustomSongMetas();
+  const targetMetas = metas.filter(
+    (m) => forceAll || (m.chartVersion ?? 0) < CURRENT_CHART_VERSION,
+  );
+  if (targetMetas.length === 0) return 0;
+
+  backgroundUpgradeRunning = true;
   let overlay: HTMLDivElement | null = null;
   let msgEl: HTMLDivElement | null = null;
 
@@ -392,30 +476,36 @@ async function upgradeAllCustomSongs(forceAll = false, blockingOverlay = false):
     const spinner = document.createElement('div');
     spinner.className = 'spinner';
     msgEl = document.createElement('div');
-    msgEl.textContent = `Analyzing music patterns (0 / ${targets.length})...`;
+    msgEl.textContent = `Analyzing music patterns (0 / ${targetMetas.length})...`;
     overlay.append(spinner, msgEl);
     document.body.appendChild(overlay);
   }
 
   let upgradedCount = 0;
   try {
-    for (let i = 0; i < targets.length; i++) {
-      // Pause background auto-upgrade politely if the user starts playing a song
-      if (!blockingOverlay && activeGameplay) break;
+    for (let i = 0; i < targetMetas.length; i++) {
+      // Pause background auto-upgrade immediately if the user launches gameplay
+      if (!blockingOverlay && (activeGameplay || gameplayStarting)) break;
 
-      const rec = targets[i];
+      const meta = targetMetas[i];
       if (msgEl) {
-        msgEl.textContent = `Analyzing "${rec.meta.title}" (${i + 1} / ${targets.length})...`;
+        msgEl.textContent = `Analyzing "${meta.title}" (${i + 1} / ${targetMetas.length})...`;
       } else {
-        setBackgroundStatus(`TUNING ${i + 1}/${targets.length}`);
+        setBackgroundStatus(`TUNING ${i + 1}/${targetMetas.length}`);
       }
 
-      // Yield briefly to keep Song Select taps & scrolling silky smooth
-      await new Promise((resolve) => window.setTimeout(resolve, 25));
+      // Yield cleanly between tracks so Song Select stays responsive and GC reclaims previous AudioBuffer
+      await new Promise((resolve) => window.setTimeout(resolve, blockingOverlay ? 25 : 120));
+      if (!blockingOverlay && (activeGameplay || gameplayStarting)) break;
 
       try {
-        const decoded = customBufferCache.get(rec.id) ?? (await audio.decodeAudio(rec.audioData));
-        customBufferCache.set(rec.id, decoded);
+        const rec = await getCustomSong(meta.id);
+        if (!rec) continue;
+        if (!blockingOverlay && (activeGameplay || gameplayStarting)) break;
+
+        // Decode into local scope ONLY — do NOT pin in customBufferCache!
+        const decoded = await audio.decodeAudio(rec.audioData);
+        if (!blockingOverlay && (activeGameplay || gameplayStarting)) break;
 
         const resolved = await resolveOrGeneratePattern({
           rawAudioData: rec.audioData,
@@ -444,6 +534,7 @@ async function upgradeAllCustomSongs(forceAll = false, blockingOverlay = false):
       }
     }
   } finally {
+    backgroundUpgradeRunning = false;
     overlay?.remove();
     setBackgroundStatus(null);
   }
@@ -451,43 +542,37 @@ async function upgradeAllCustomSongs(forceAll = false, blockingOverlay = false):
   return upgradedCount;
 }
 
+function scheduleBackgroundUpgradeIfNeeded(): void {
+  if (backgroundUpgradeRunning || activeGameplay || gameplayStarting) return;
+  const needsUpgrade = customSongs.some((s) => (s.chartVersion ?? 0) < CURRENT_CHART_VERSION);
+  if (!needsUpgrade) return;
+
+  window.setTimeout(() => {
+    if (backgroundUpgradeRunning || activeGameplay || gameplayStarting) return;
+    void upgradeAllCustomSongs(false, false).then((count) => {
+      if (count > 0 && !activeGameplay && !gameplayStarting) {
+        showSongSelect();
+      }
+    });
+  }, 500);
+}
+
 async function bootstrap(): Promise<void> {
   try {
-    const savedCustom = await listCustomSongs();
-    customSongs = savedCustom.map((r) => r.meta);
-    // Pre-register zero-decode media Blob URLs right away so tapping ANY imported song starts demo INSTANTLY!
-    for (const r of savedCustom) {
-      if (!customMediaUrlCache.has(r.id)) {
-        customMediaUrlCache.set(
-          r.id,
-          URL.createObjectURL(new Blob([r.audioData], { type: r.mimeType || 'audio/mpeg' })),
-        );
-      }
-    }
+    // Load metadata ONLY at startup (< 1MB RAM even with dozens of imported songs!)
+    customSongs = await listCustomSongMetas();
   } catch {
     customSongs = [];
   }
   showSongSelect();
 
-  // Gently warm up the first built-in synth track so its demo & start are instant too
+  // Gently warm up the first built-in synth track so its demo & start are instant
   window.setTimeout(() => {
     const firstRecipe = getBuiltInRecipe(BUILT_IN_SONGS[0].meta.id);
     if (firstRecipe) {
       void renderSynthTrack(firstRecipe, audio.getSampleRate()).catch(() => undefined);
     }
   }, 220);
-
-  // Non-blocking background v3 upgrade for any older local imported tracks (never blocks Song Select!)
-  const needsUpgrade = customSongs.some((s) => (s.chartVersion ?? 0) < CURRENT_CHART_VERSION);
-  if (needsUpgrade) {
-    window.setTimeout(() => {
-      void upgradeAllCustomSongs(false, false).then((count) => {
-        if (count > 0 && !activeGameplay) {
-          showSongSelect();
-        }
-      });
-    }, 500);
-  }
 }
 
 void bootstrap();

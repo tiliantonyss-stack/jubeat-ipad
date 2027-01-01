@@ -114,7 +114,7 @@ export function openSettingsModal(
             ? `<div class="setting-row">
                  <div>
                    <label>Re-Analyze Imported Music</label>
-                   <div class="setting-hint" id="reanalyze-hint">Re-run v3 onset peak-locked engine &amp; 2/3/4-button packaged patterns for all local songs</div>
+                   <div class="setting-hint" id="reanalyze-hint">Re-run v4 adaptive structure, 7-focus choreography &amp; onset peak-locking for all local songs</div>
                  </div>
                  <button type="button" class="btn" id="btn-reanalyze-all">RE-ANALYZE</button>
                </div>`
@@ -223,7 +223,9 @@ export function openSettingsModal(
     const htmlOk = await audio.playHtmlAudioTestBeep();
     if (audioStatusHint) {
       const errNote = audio.getLastIosAudioError() ? ` (${audio.getLastIosAudioError()})` : '';
-      audioStatusHint.textContent = `AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) · iOS Playback: ${audio.isUnlocked() ? 'UNLOCKED' : 'BLOCKED' + errNote} · HTML Audio: ${htmlOk ? 'OK' : 'FAIL'}`;
+      const modeLabel =
+        audio.getBackendMode() === 'ios-html-audio' ? 'iOS HTML5 <audio>' : 'Web Audio API';
+      audioStatusHint.textContent = `Engine: ${modeLabel} · AudioContext: ${audio.getState().toUpperCase()} (${audio.getSampleRate()} Hz) · Playback: ${audio.isUnlocked() ? 'UNLOCKED' : 'BLOCKED' + errNote} · Test: ${htmlOk ? 'OK' : 'FAIL'}`;
     }
   });
 
@@ -237,7 +239,7 @@ export function openSettingsModal(
       try {
         const count = await onReanalyzeCustomTracks();
         if (reanalyzeHint) {
-          reanalyzeHint.textContent = `Upgraded ${count} local track(s) to v3 onset-locked patterns & saved to Pattern Vault!`;
+          reanalyzeHint.textContent = `Upgraded ${count} local track(s) to v4 adaptive patterns & saved to Pattern Vault!`;
         }
       } catch (err) {
         if (reanalyzeHint) reanalyzeHint.textContent = `Error: ${(err as Error).message}`;

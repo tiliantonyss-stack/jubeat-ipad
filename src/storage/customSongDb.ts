@@ -1,4 +1,4 @@
-import type { CustomSongRecord } from '../types/game';
+import type { CustomSongRecord, SongMeta } from '../types/game';
 
 const DB_NAME = 'jubeat_ipad_custom_songs_v1';
 const DB_VERSION = 1;
@@ -53,6 +53,41 @@ export async function listCustomSongs(): Promise<CustomSongRecord[]> {
       req.onerror = () => {
         db.close();
         reject(req.error ?? new Error('Failed to list custom songs.'));
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Streams only lightweight SongMeta objects via an IndexedDB cursor without retaining
+ * all full binary audioData ArrayBuffers in memory simultaneously (saves ~100MB+ on iPad).
+ */
+export async function listCustomSongMetas(): Promise<SongMeta[]> {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).openCursor();
+      const rows: { meta: SongMeta; createdAt: number }[] = [];
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const rec = cursor.value as CustomSongRecord;
+          if (rec?.meta) {
+            rows.push({ meta: rec.meta, createdAt: rec.createdAt ?? 0 });
+          }
+          cursor.continue();
+        } else {
+          db.close();
+          rows.sort((a, b) => b.createdAt - a.createdAt);
+          resolve(rows.map((r) => r.meta));
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error ?? new Error('Failed to list custom song metadata.'));
       };
     });
   } catch {
