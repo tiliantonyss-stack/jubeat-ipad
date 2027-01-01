@@ -1,4 +1,5 @@
-import type { JacketPalette } from '../types/game';
+import type { ArcArchetype, ChartFocusType, JacketPalette } from '../types/game';
+export { ARC_LABELS, CHART_FOCUS_LABELS } from './chartLabels';
 
 export type PatternChoreographyStyle =
   | 'jubeat_classic'
@@ -15,7 +16,8 @@ export type PreferredQuadFamily =
   | 'center_square'
   | 'four_corners'
   | 'full_row'
-  | 'bloom';
+  | 'bloom'
+  | 'pillars';
 
 export interface BundledTrackProfile {
   id: string;
@@ -23,6 +25,10 @@ export interface BundledTrackProfile {
   artist: string;
   bpm: number;
   style: PatternChoreographyStyle;
+  /** Primary Konami jubeat pattern focus archetype for this track */
+  focusType: ChartFocusType;
+  /** Soft structural arc prior (overridable by acoustic detector) */
+  arcPrior?: ArcArchetype;
   /** Target average event density multiplier relative to standard curve (0.75..1.18) */
   densityBias: number;
   /** Multi-button simultaneous press intensity (0.7..1.35) */
@@ -41,16 +47,14 @@ export interface BundledTrackProfile {
 }
 
 /**
- * v3: Direct 5ms Waveform Onset Peak-Locking + Authentic Konami jubeat 2/3/4-button patterns.
- * Bumping this version automatically upgrades all existing local imported songs on reload!
+ * v4: Direct 5ms Waveform Onset Peak-Locking + Adaptive Song Structure + Per-Song Focus Profiles
+ *     + Motif Development & Rolling LoopGuard.
+ * Bumping this version automatically upgrades all existing local imported songs in the background!
  */
-export const CURRENT_CHART_VERSION = 3;
+export const CURRENT_CHART_VERSION = 4;
 
 /**
  * Server/Package-bundled track profiles shipped directly with the app (ZERO copyrighted audio!).
- * Whenever any user imports a matching music file locally — even on a fresh iPad or after deleting
- * and re-importing — the app recognizes it automatically, applies its tuned BPM, onset sensitivity,
- * and multi-button choreography deterministically without needing any external chart file.
  */
 export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
   {
@@ -59,6 +63,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '紅色リトマス',
     bpm: 163,
     style: 'jubeat_classic',
+    focusType: 'flower_symmetry',
+    arcPrior: 'hot_open',
     densityBias: 1.08,
     chordBias: 1.22,
     maxChordSize: 4,
@@ -74,6 +80,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'YOASOBI',
     bpm: 170,
     style: 'cyber_fast',
+    focusType: 'stream_xcross',
+    arcPrior: 'multi_peak',
     densityBias: 1.12,
     chordBias: 1.28,
     maxChordSize: 4,
@@ -89,6 +97,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '横山智佐 & 帝国歌劇団',
     bpm: 142,
     style: 'march_anthem',
+    focusType: 'chord_anthem',
+    arcPrior: 'plateau',
     densityBias: 1.02,
     chordBias: 1.18,
     maxChordSize: 4,
@@ -104,7 +114,9 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '菅田将暉',
     bpm: 86,
     style: 'emotional_ballad',
-    densityBias: 0.80,
+    focusType: 'vocal_lyrical',
+    arcPrior: 'gentle_flat',
+    densityBias: 0.8,
     chordBias: 0.78,
     maxChordSize: 4,
     preferredQuadFamily: 'center_square',
@@ -119,10 +131,12 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '大黒摩季',
     bpm: 148,
     style: 'jpop_drive',
+    focusType: 'vertical_stomp',
+    arcPrior: 'classic_wave',
     densityBias: 1.02,
     chordBias: 1.15,
     maxChordSize: 4,
-    preferredQuadFamily: 'full_row',
+    preferredQuadFamily: 'pillars',
     onsetSensitivity: 1.02,
     patternSeed: 14805,
     matchPatterns: [['あなただけ見つめてる'], ['maki ohguro', 'mitsumeteru'], ['大黒摩季']],
@@ -134,6 +148,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'ROSÉ & Bruno Mars',
     bpm: 149,
     style: 'groove_clap',
+    focusType: 'groove_mixphrase',
+    arcPrior: 'hot_open',
     densityBias: 1.05,
     chordBias: 1.32,
     maxChordSize: 4,
@@ -149,6 +165,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'DAOKO × 米津玄師',
     bpm: 96,
     style: 'firework_bloom',
+    focusType: 'slide_bloom',
+    arcPrior: 'classic_wave',
     densityBias: 0.88,
     chordBias: 1.12,
     maxChordSize: 4,
@@ -164,10 +182,12 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: 'FIRE BOMBER',
     bpm: 170,
     style: 'rock_drive',
+    focusType: 'vertical_stomp',
+    arcPrior: 'plateau',
     densityBias: 1.12,
     chordBias: 1.24,
     maxChordSize: 4,
-    preferredQuadFamily: 'four_corners',
+    preferredQuadFamily: 'pillars',
     onsetSensitivity: 1.0,
     patternSeed: 17008,
     matchPatterns: [['突撃ラブハート'], ['fire bomber'], ['マクロス7', 'ラブハート'], ['マクロス７', 'ラブハート']],
@@ -179,6 +199,8 @@ export const BUNDLED_TRACK_PROFILES: readonly BundledTrackProfile[] = [
     artist: '高橋洋子',
     bpm: 128,
     style: 'euro_anthem',
+    focusType: 'chord_anthem',
+    arcPrior: 'hot_open',
     densityBias: 1.04,
     chordBias: 1.22,
     maxChordSize: 4,
@@ -197,7 +219,6 @@ function normalizeForMatch(text: string): string {
 
 /**
  * Matches a track by raw filename, title, or artist against the bundled package catalog.
- * Handles macOS NFD Unicode normalization so Japanese filenames match reliably!
  */
 export function matchBundledTrackProfile(
   ...candidates: (string | undefined)[]

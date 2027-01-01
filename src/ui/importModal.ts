@@ -1,6 +1,12 @@
-import type { CustomSongRecord, SongMeta } from '../types/game';
+import type { ChartFocusType, CustomSongRecord, SongMeta, StructureSummary } from '../types/game';
 import { AudioEngine } from '../audio/audioEngine';
 import { CURRENT_CHART_VERSION, matchBundledTrackProfile } from '../charts/bundledTrackCatalog';
+import {
+  ARC_LABELS,
+  CHART_FOCUS_LABELS,
+  FOCUS_ORDER,
+  SECTION_ROLE_COLORS,
+} from '../charts/chartLabels';
 import { parseChartAuto } from '../charts/chartParsers';
 import { resolveOrGeneratePattern } from '../charts/patternResolver';
 import { saveCustomSong } from '../storage/customSongDb';
@@ -142,18 +148,27 @@ export function openImportModal(
               <label for="song-offset-input">Track Sync Offset (ms)</label>
               <input type="number" id="song-offset-input" min="-5000" max="5000" value="0" />
             </div>
+            <div class="field field-full">
+              <label for="song-style-select">Pattern Style (Focus)</label>
+              <select id="song-style-select">
+                <option value="">Auto (recommended)</option>
+                ${FOCUS_ORDER.map(
+                  (f) => `<option value="${f}">${escapeHtml(CHART_FOCUS_LABELS[f])}</option>`,
+                ).join('')}
+              </select>
+            </div>
           </div>
         </section>
 
         <section class="section-card">
           <div class="section-heading">2. Beatmap Chart Source</div>
           <div class="mode-tabs">
-            <button type="button" class="mode-tab active" data-mode="auto">v3 ONSET-LOCKED / PACKAGED</button>
+            <button type="button" class="mode-tab active" data-mode="auto">v4 ADAPTIVE / PACKAGED</button>
             <button type="button" class="mode-tab" data-mode="custom">IMPORT JSON / MEMO</button>
           </div>
 
           <div id="mode-auto-panel" class="setting-hint">
-            Locks every note directly to real 5ms acoustic transients (zero drift) and applies packaged Konami jubeat 2/3/4-button choreography automatically.
+            Locks every note directly to real 5ms acoustic transients (zero drift) and adapts structure &amp; Konami jubeat 2/3/4-button choreography automatically.
           </div>
 
           <div id="mode-custom-panel" style="display:none;flex-direction:column;gap:8px;">
@@ -169,6 +184,7 @@ export function openImportModal(
         </section>
 
         <div class="status-msg" id="import-status">Select an audio file to inspect its beat sync &amp; packaged pattern.</div>
+        <div id="structure-strip" class="structure-strip" style="display:none;" aria-label="Detected song sections"></div>
 
         <div style="display:flex;justify-content:flex-end;gap:10px;">
           <button type="button" class="btn" id="cancel-import">CANCEL</button>
@@ -401,6 +417,10 @@ export function openImportModal(
           fileHash: resolved.fileHash,
           chartVersion: CURRENT_CHART_VERSION,
           patternProfileId: resolved.profileId,
+          focusType: resolved.focusType,
+          arcType: resolved.arcType,
+          arcConfidence: resolved.arcConfidence,
+          structure: resolved.structure,
           jacket: palette,
           charts: resolved.charts,
         };
@@ -438,8 +458,8 @@ export function openImportModal(
               : 'VAULT EXACT MATCH'
             : resolved.matchSource === 'bundled_profile'
               ? 'PACKAGE PATTERN'
-              : 'v3 ONSET-LOCKED';
-        item.detail = `${meta.bpm} BPM · 1st ${(resolved.firstOnsetMs / 1000).toFixed(1)}s · 2P:${cb.double} 3P:${cb.triple} 4P:${cb.quad}`;
+              : 'v4 ADAPTIVE';
+        item.detail = `${meta.bpm} BPM · ARC ${ARC_LABELS[resolved.arcType]} · ${CHART_FOCUS_LABELS[resolved.focusType]} · 2P:${cb.double} 3P:${cb.triple} 4P:${cb.quad}`;
       } catch (err) {
         failedCount++;
         item.status = 'error';
@@ -475,6 +495,8 @@ export function openImportModal(
   const artistInput = backdrop.querySelector<HTMLInputElement>('#song-artist-input')!;
   const bpmInput = backdrop.querySelector<HTMLInputElement>('#song-bpm-input')!;
   const offsetInput = backdrop.querySelector<HTMLInputElement>('#song-offset-input')!;
+  const styleSelect = backdrop.querySelector<HTMLSelectElement>('#song-style-select')!;
+  const structureStripEl = backdrop.querySelector<HTMLElement>('#structure-strip')!;
   const chartFileInput = backdrop.querySelector<HTMLInputElement>('#chart-file-input')!;
   const chartTextInput = backdrop.querySelector<HTMLTextAreaElement>('#chart-text-input')!;
   const statusEl = backdrop.querySelector<HTMLElement>('#import-status')!;
@@ -489,10 +511,58 @@ export function openImportModal(
   let audioMime = 'audio/mpeg';
   let decodedBuffer: AudioBuffer | null = null;
   let initialDetectedBpm = 128;
+  let styleDropdownChanged = false;
 
   const setStatus = (msg: string, isError = false) => {
     statusEl.textContent = msg;
     statusEl.classList.toggle('error', isError);
+  };
+
+  const renderStructureStrip = (structure: StructureSummary | undefined, durationMs: number) => {
+    structureStripEl.textContent = '';
+    if (!structure || structure.sections.length === 0 || durationMs <= 0) {
+      structureStripEl.style.display = 'none';
+      return;
+    }
+    structureStripEl.style.display = 'flex';
+    const fmtTime = (ms: number) => {
+      const totalSec = Math.max(0, Math.round(ms / 1000));
+      const m = Math.floor(totalSec / 60);
+      const s = (totalSec % 60).toString().padStart(2, '0');
+      return `${m}:${s}`;
+    };
+    for (const sec of structure.sections) {
+      const seg = document.createElement('div');
+      seg.className = 'structure-seg';
+      const pct = Math.max(1, ((sec.endMs - sec.startMs) / durationMs) * 100);
+      seg.style.width = `${pct}%`;
+      seg.style.background = SECTION_ROLE_COLORS[sec.role];
+      seg.title = `${sec.role} ${fmtTime(sec.startMs)}-${fmtTime(sec.endMs)}`;
+      structureStripEl.appendChild(seg);
+    }
+  };
+
+  const updateSinglePreviewStatus = (
+    resolvedPreview: Awaited<ReturnType<typeof resolveOrGeneratePattern>>,
+    durationSec: number,
+  ) => {
+    const existingMatch = existingByHash.get(resolvedPreview.fileHash);
+    const cb = resolvedPreview.extChordBreakdown;
+    const srcLabel =
+      resolvedPreview.matchSource === 'vault'
+        ? 'Vault Match'
+        : resolvedPreview.matchSource === 'bundled_profile'
+          ? 'Package Pattern'
+          : 'v4 Adaptive';
+    const dupNote = existingMatch ? ' (updates existing)' : '';
+    const confPct = Math.round(resolvedPreview.arcConfidence * 100);
+    const secCount = resolvedPreview.structure?.sections.length ?? 0;
+
+    setStatus(
+      `${srcLabel}${dupNote} · ARC ${ARC_LABELS[resolvedPreview.arcType]} (${confPct}%) · FOCUS ${CHART_FOCUS_LABELS[resolvedPreview.focusType]} · ${secCount} sections · ${resolvedPreview.bpm} BPM · EXT 2P:${cb.double}/3P:${cb.triple}/4P:${cb.quad}`,
+    );
+    renderStructureStrip(resolvedPreview.structure, Math.round(durationSec * 1000));
+    saveBtn.textContent = existingMatch ? 'UPDATE EXISTING TRACK' : 'ADD TO SETLIST';
   };
 
   modeTabs.forEach((tab) => {
@@ -553,26 +623,40 @@ export function openImportModal(
       bpmInput.value = String(resolvedPreview.bpm);
       initialDetectedBpm = resolvedPreview.bpm;
       offsetInput.value = String(resolvedPreview.offsetMs);
+      styleSelect.value = resolvedPreview.focusOverride ?? '';
+      styleDropdownChanged = false;
 
-      const existingMatch = existingByHash.get(resolvedPreview.fileHash);
-      const cb = resolvedPreview.extChordBreakdown;
-      const srcLabel =
-        resolvedPreview.matchSource === 'vault'
-          ? 'Exact pattern & sync restored from Vault!'
-          : resolvedPreview.matchSource === 'bundled_profile'
-            ? 'Matched server-packaged pattern!'
-            : 'Analyzed with v3 onset-locked engine!';
-      const dupNote = existingMatch ? ' (Will update existing library entry in place)' : '';
-
-      setStatus(
-        `${srcLabel}${dupNote} ${Math.round(decodedBuffer.duration)}s · ${resolvedPreview.bpm} BPM · 1st beat ${(resolvedPreview.firstOnsetMs / 1000).toFixed(1)}s · EXT chords 2P:${cb.double} / 3P:${cb.triple} / 4P:${cb.quad}`,
-      );
-      saveBtn.textContent = existingMatch ? 'UPDATE EXISTING TRACK' : 'ADD TO SETLIST';
+      updateSinglePreviewStatus(resolvedPreview, decodedBuffer.duration);
       saveBtn.disabled = false;
     } catch (err) {
       rawAudioData = null;
       decodedBuffer = null;
+      renderStructureStrip(undefined, 0);
       setStatus(`Could not decode audio: ${(err as Error).message}`, true);
+    }
+  });
+
+  styleSelect.addEventListener('change', async () => {
+    styleDropdownChanged = true;
+    if (!rawAudioData || !decodedBuffer) return;
+    saveBtn.disabled = true;
+    setStatus('Re-choreographing track with selected Pattern Style...');
+    try {
+      const val = styleSelect.value;
+      const focusOverride: ChartFocusType | null = val ? (val as ChartFocusType) : null;
+      const resolved = await resolveOrGeneratePattern({
+        rawAudioData,
+        decodedBuffer,
+        filename: audioFileName,
+        fallbackTitle: titleInput.value.trim() || 'Untitled Custom Track',
+        fallbackArtist: artistInput.value.trim() || 'Custom Import',
+        focusOverride,
+      });
+      updateSinglePreviewStatus(resolved, decodedBuffer.duration);
+    } catch (err) {
+      setStatus((err as Error).message, true);
+    } finally {
+      saveBtn.disabled = false;
     }
   });
 
@@ -596,6 +680,13 @@ export function openImportModal(
         parsedCustomCharts = parseChartAuto(text, enteredBpm).charts;
       }
 
+      const val = styleSelect.value;
+      const focusOverride: ChartFocusType | null | undefined = val
+        ? (val as ChartFocusType)
+        : styleDropdownChanged
+          ? null
+          : undefined;
+
       const resolved = await resolveOrGeneratePattern({
         rawAudioData,
         decodedBuffer,
@@ -604,6 +695,7 @@ export function openImportModal(
         fallbackArtist: artist,
         overrideBpm: userChangedBpm ? enteredBpm : undefined,
         offsetMs,
+        focusOverride,
         customChartsOverride: parsedCustomCharts,
       });
 
@@ -626,6 +718,10 @@ export function openImportModal(
         fileHash: resolved.fileHash,
         chartVersion: CURRENT_CHART_VERSION,
         patternProfileId: resolved.profileId,
+        focusType: resolved.focusType,
+        arcType: resolved.arcType,
+        arcConfidence: resolved.arcConfidence,
+        structure: resolved.structure,
         jacket: palette,
         charts: resolved.charts,
       };

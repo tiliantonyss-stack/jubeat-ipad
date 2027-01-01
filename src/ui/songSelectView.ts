@@ -1,6 +1,7 @@
 import type { Difficulty, MarkerSkin, PlayMode, SongMeta, UserSettings } from '../types/game';
 import { AudioEngine, type PreviewAudioState } from '../audio/audioEngine';
 import { matchBundledTrackProfile } from '../charts/bundledTrackCatalog';
+import { ARC_LABELS, CHART_FOCUS_LABELS } from '../charts/chartLabels';
 import { buildInitialMusicBar } from '../engine/scoring';
 import { getHighScore } from '../storage/settingsStore';
 import { renderSongJacket } from './jacketArt';
@@ -247,6 +248,16 @@ export function renderSongSelectView(
               <div class="mon-meta-row">
                 <span class="mon-bpm">BPM <strong>${activeSong.bpm}</strong></span>
                 <span class="mon-notes">${chart.notes.length} NOTES</span>
+                ${
+                  activeSong.focusType
+                    ? `<span class="focus-tag" id="mon-focus-tag"></span>`
+                    : ''
+                }
+                ${
+                  activeSong.arcType
+                    ? `<span class="arc-tag" id="mon-arc-tag"></span>`
+                    : ''
+                }
                 <div class="mode-switch" role="group" aria-label="Play Mode">
                   <button type="button" class="mode-pill ${activeMode === 'play' ? 'active-play' : ''}" data-mode-pick="play" title="Play Mode — Stage fails if Life drops to 0%">PLAY</button>
                   <button type="button" class="mode-pill ${activeMode === 'try' ? 'active-try' : ''}" data-mode-pick="try" title="Try Mode — Practice without failing">TRY</button>
@@ -283,6 +294,16 @@ export function renderSongSelectView(
     `;
 
     syncStatusIndicators();
+
+    // Populate Focus & Arc tags safely via textContent
+    const focusTagEl = container.querySelector<HTMLElement>('#mon-focus-tag');
+    if (focusTagEl && activeSong.focusType) {
+      focusTagEl.textContent = CHART_FOCUS_LABELS[activeSong.focusType];
+    }
+    const arcTagEl = container.querySelector<HTMLElement>('#mon-arc-tag');
+    if (arcTagEl && activeSong.arcType) {
+      arcTagEl.textContent = ARC_LABELS[activeSong.arcType];
+    }
 
     // Render chart density Music Bar preview inside Upper Monitor
     const barCanvas = container.querySelector<HTMLCanvasElement>('#select-music-bar');
@@ -403,10 +424,30 @@ export function renderSongSelectView(
       previewSongId = songId;
       previewState = state;
       syncStatusIndicators();
+
+    // Populate Focus & Arc tags safely via textContent
+    const focusTagEl = container.querySelector<HTMLElement>('#mon-focus-tag');
+    if (focusTagEl && activeSong.focusType) {
+      focusTagEl.textContent = CHART_FOCUS_LABELS[activeSong.focusType];
+    }
+    const arcTagEl = container.querySelector<HTMLElement>('#mon-arc-tag');
+    if (arcTagEl && activeSong.arcType) {
+      arcTagEl.textContent = ARC_LABELS[activeSong.arcType];
+    }
     },
     setBackgroundTaskLabel(label) {
       backgroundLabel = label;
       syncStatusIndicators();
+
+    // Populate Focus & Arc tags safely via textContent
+    const focusTagEl = container.querySelector<HTMLElement>('#mon-focus-tag');
+    if (focusTagEl && activeSong.focusType) {
+      focusTagEl.textContent = CHART_FOCUS_LABELS[activeSong.focusType];
+    }
+    const arcTagEl = container.querySelector<HTMLElement>('#mon-arc-tag');
+    if (arcTagEl && activeSong.arcType) {
+      arcTagEl.textContent = ARC_LABELS[activeSong.arcType];
+    }
     },
     destroy() {
       destroyed = true;

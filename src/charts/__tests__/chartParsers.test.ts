@@ -3,6 +3,7 @@ import { BUILT_IN_SONGS } from '../builtInSongs';
 import { parseChartAuto, parseJsonChart, parseMemoChart } from '../chartParsers';
 import { generateChartsFromPcm, summarizeChartChords } from '../autoBeatmapGenerator';
 import { matchBundledTrackProfile } from '../bundledTrackCatalog';
+import { resolveEffectiveFocus } from '../patternResolver';
 import { computeAudioFileHash } from '../../storage/patternVault';
 import { pairBatchFiles, parseTrackFilename } from '../../ui/batchImportUtils';
 import { isSongTuned } from '../../ui/songSelectView';
@@ -133,24 +134,40 @@ describe('built-in songs integrity & authentic multi-button patterns', () => {
   });
 });
 
-describe('v3 direct onset-locked auto-beatmap generator', () => {
+describe('v3/v4 direct onset-locked auto-beatmap generator', () => {
   it('locks notes directly onto real audio transients within ±12ms despite silent intro & tempo change', () => {
     const sampleRate = 22050;
-    const durationSec = 24;
+    const durationSec = 44;
     const samples = new Float32Array(sampleRate * durationSec);
 
-    // 1.5s YouTube-style silent intro, then 120 BPM (500ms) for 10s, then tempo jump to 150 BPM (400ms)!
+    // 1.5s YouTube-style silent intro, then 120 BPM (500ms) for 10s, then tempo jump to 150 BPM (400ms) for 30s!
     const truePulseTimesMs: number[] = [];
     for (let t = 1500; t < 11500; t += 500) truePulseTimesMs.push(t);
-    for (let t = 12000; t < 22800; t += 400) truePulseTimesMs.push(t);
+    for (let t = 12000; t < 42400; t += 400) truePulseTimesMs.push(t);
+
+    // Add a steady 440Hz chorus synth pad in the loud half (12.0s..42.0s) with smooth fade-out
+    const padStart = Math.floor(12 * sampleRate);
+    const padEnd = Math.floor(42 * sampleRate);
+    for (let i = padStart; i < padEnd; i++) {
+      const t = i / sampleRate;
+      const fadeOut = i > padEnd - 2205 ? (padEnd - i) / 2205 : 1;
+      samples[i] += Math.sin(2 * Math.PI * 440 * t) * 0.25 * fadeOut;
+    }
 
     for (let idx = 0; idx < truePulseTimesMs.length; idx++) {
       const tMs = truePulseTimesMs[idx];
       const startSample = Math.floor((tMs / 1000) * sampleRate);
-      // Higher energy in second half (chorus) so dynamic phrase profiling activates 2/3/4P chords!
-      const amp = tMs >= 12000 ? 0.95 : 0.45;
-      for (let i = 0; i < 650 && startSample + i < samples.length; i++) {
-        samples[startSample + i] = Math.sin(i * 0.08) * Math.exp(-i / 170) * amp;
+      // Higher energy & full-band punch in loud half so TierController legitimately ramps to T4!
+      const isLoud = tMs >= 12000;
+      const amp = isLoud ? 0.95 : 0.4;
+      const burstLen = isLoud ? 1600 : 650;
+      const decay = isLoud ? 340 : 170;
+      for (let i = 0; i < burstLen && startSample + i < samples.length; i++) {
+        const env = Math.exp(-i / decay) * amp;
+        const body = isLoud
+          ? 0.45 * Math.sin(i * 0.04) + 0.35 * Math.sin(i * 0.14) + 0.35 * Math.sin(i * 0.95)
+          : Math.sin(i * 0.12);
+        samples[startSample + i] = Math.max(-1, Math.min(1, samples[startSample + i] + body * env));
       }
     }
 
@@ -314,5 +331,32 @@ describe('bundled track catalog & deterministic SHA-256 pattern matching', () =>
         charts: sampleCharts,
       }),
     ).toBe(false);
+  });
+
+  it('resolves Pattern Style override priority: explicit override > vault override > bundled > auto, and null clears override (T8)', () => {
+    // Explicit override beats vault and bundled
+    expect(resolveEffectiveFocus('vertical_stomp', 'groove_mixphrase', 'slide_bloom')).toEqual({
+      effectiveFocus: 'vertical_stomp',
+      persistedOverride: 'vertical_stomp',
+    });
+    // Clearing with null drops vault override and falls back to bundled (or auto undefined)
+    expect(resolveEffectiveFocus(null, 'groove_mixphrase', 'slide_bloom')).toEqual({
+      effectiveFocus: 'slide_bloom',
+      persistedOverride: undefined,
+    });
+    expect(resolveEffectiveFocus(null, 'groove_mixphrase', undefined)).toEqual({
+      effectiveFocus: undefined,
+      persistedOverride: undefined,
+    });
+    // Unspecified preserves vault override
+    expect(resolveEffectiveFocus(undefined, 'chord_anthem', 'slide_bloom')).toEqual({
+      effectiveFocus: 'chord_anthem',
+      persistedOverride: 'chord_anthem',
+    });
+    // No override uses bundled
+    expect(resolveEffectiveFocus(undefined, undefined, 'flower_symmetry')).toEqual({
+      effectiveFocus: 'flower_symmetry',
+      persistedOverride: undefined,
+    });
   });
 });

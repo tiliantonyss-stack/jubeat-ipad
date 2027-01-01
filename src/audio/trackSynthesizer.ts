@@ -1,3 +1,6 @@
+import type { SynthArrangement, SynthSection } from '../types/game';
+export type { SynthArrangement, SynthSection, SynthSectionRole } from '../types/game';
+
 export interface SynthTrackRecipe {
   id: string;
   bpm: number;
@@ -13,6 +16,32 @@ export interface SynthTrackRecipe {
   chordWave: OscillatorType;
   swing: number;
   drumStyle: 'pop' | 'euro' | 'electro' | 'trance';
+  /** Optional explicit musical section arrangement (defaults to classic_wave arrangement) */
+  arrangement?: SynthArrangement;
+}
+
+/**
+ * Default classic_wave arrangement matching the original hardcoded synth bar thresholds 1:1.
+ */
+export function defaultArrangement(bars: number): SynthArrangement {
+  const outroStart = Math.max(24, bars - 2);
+  return {
+    sections: [
+      { fromBar: 0, toBar: 4, role: 'intro', energy: 0.72, intensity: 0.2 },
+      { fromBar: 4, toBar: 12, role: 'verse', energy: 0.85, intensity: 0.45 },
+      { fromBar: 12, toBar: 20, role: 'chorus', energy: 1.0, intensity: 0.85 },
+      { fromBar: 20, toBar: 24, role: 'breakdown', energy: 0.65, intensity: 0.25 },
+      { fromBar: 24, toBar: outroStart, role: 'final', energy: 1.0, intensity: 1.0 },
+      { fromBar: outroStart, toBar: bars, role: 'outro', energy: 0.6, intensity: 0.1 },
+    ],
+  };
+}
+
+export function sectionAtBar(arr: SynthArrangement, bar: number): SynthSection {
+  for (const s of arr.sections) {
+    if (bar >= s.fromBar && bar < s.toBar) return s;
+  }
+  return arr.sections[arr.sections.length - 1];
 }
 
 const bufferCache = new Map<string, AudioBuffer>();
@@ -209,18 +238,19 @@ export async function renderSynthTrack(
     osc2.stop(t + dur + 0.03);
   };
 
+  const arr = recipe.arrangement ?? defaultArrangement(recipe.bars);
+
   for (let bar = 0; bar < recipe.bars; bar++) {
     const barStart = bar * 4 * beatSec;
     const chord = recipe.chords[bar % recipe.chords.length];
     const root = chord[0];
 
-    // Musical arrangement sections:
-    // Bars 0..3: Intro | 4..11: Verse A | 12..19: Chorus B | 20..23: Breakdown | 24..31: Final Chorus | 32+: Outro
-    const isIntro = bar < 4;
-    const isBreakdown = bar >= 20 && bar < 24;
-    const isChorus = (bar >= 12 && bar < 20) || (bar >= 24 && bar < recipe.bars - 2);
-    const isOutro = bar >= recipe.bars - 2;
-    const sectionEnergy = isChorus ? 1.0 : isBreakdown ? 0.65 : isIntro ? 0.72 : isOutro ? 0.6 : 0.85;
+    const sec = sectionAtBar(arr, bar);
+    const isIntro = sec.role === 'intro';
+    const isBreakdown = sec.role === 'breakdown';
+    const isChorus = sec.role === 'chorus' || sec.role === 'final';
+    const isOutro = sec.role === 'outro';
+    const sectionEnergy = sec.energy;
 
     // Chord stabs
     if (isChorus) {
@@ -231,7 +261,7 @@ export async function renderSynthTrack(
       triggerChord(barStart, chord, beatSec * 3.6, sectionEnergy * 0.85);
     }
 
-    const activeMelody = isChorus || bar % 4 === 3 ? recipe.melodyB : recipe.melodyA;
+    const activeMelody = isChorus || sec.role === 'build' || bar % 4 === 3 ? recipe.melodyB : recipe.melodyA;
 
     for (let step = 0; step < 16; step++) {
       const swingOffset = step % 2 === 1 ? recipe.swing * stepSec : 0;

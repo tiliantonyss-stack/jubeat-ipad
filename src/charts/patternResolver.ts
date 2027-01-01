@@ -1,4 +1,12 @@
-import type { Chart, Difficulty, JacketPalette, SongMeta } from '../types/game';
+import type {
+  ArcArchetype,
+  Chart,
+  ChartFocusType,
+  Difficulty,
+  JacketPalette,
+  SongMeta,
+  StructureSummary,
+} from '../types/game';
 import {
   CURRENT_CHART_VERSION,
   getBundledProfileById,
@@ -18,9 +26,14 @@ export interface ResolvedTrackPattern {
   bpm: number;
   offsetMs: number;
   profileId?: string;
+  focusType: ChartFocusType;
+  focusOverride?: ChartFocusType;
+  arcType: ArcArchetype;
+  arcConfidence: number;
+  structure?: StructureSummary;
   jacket?: JacketPalette;
   charts: Record<Difficulty, Chart>;
-  matchSource: 'vault' | 'bundled_profile' | 'v3_onset';
+  matchSource: 'vault' | 'bundled_profile' | 'v4_onset';
   firstOnsetMs: number;
   extChordBreakdown: ChordBreakdown;
 }
@@ -33,19 +46,38 @@ export interface ResolvePatternInput {
   fallbackArtist: string;
   overrideBpm?: number;
   offsetMs?: number;
+  /** User-selected Pattern Style override: null explicitly clears back to Auto; undefined leaves existing/default */
+  focusOverride?: ChartFocusType | null;
   customChartsOverride?: Partial<Record<Difficulty, Chart>> | null;
   forceReanalyze?: boolean;
 }
 
 /**
- * Resolves the tuned jubeat chart pattern for any imported music file:
- * 1. Exact SHA-256 content-hash lookup in local Pattern Vault (when the exact same music file
- *    is re-imported, its exact v3 tuned pattern & offset are reused immediately!).
- * 2. Bundled Package Track Catalog match (shipped in the app package with ZERO copyrighted audio —
- *    deterministically reproduces the exact tuned BPM, onset sensitivity, & multi-button choreography
- *    on ANY device when the same song is imported!).
- * 3. v3 Direct Waveform Onset Peak-Locking analysis keyed by SHA-256 hash so even unlisted songs
- *    produce 100% deterministic, drift-free patterns across devices & re-imports.
+ * Pure helper implementing focus resolution priority:
+ * explicit focusOverride -> vault focusOverride (unless cleared by null) -> bundled focusType -> auto-detect (undefined).
+ */
+export function resolveEffectiveFocus(
+  inputOverride: ChartFocusType | null | undefined,
+  vaultOverride: ChartFocusType | undefined,
+  bundledFocus: ChartFocusType | undefined,
+): { effectiveFocus: ChartFocusType | undefined; persistedOverride: ChartFocusType | undefined } {
+  if (inputOverride === null) {
+    return { effectiveFocus: bundledFocus, persistedOverride: undefined };
+  }
+  if (inputOverride !== undefined) {
+    return { effectiveFocus: inputOverride, persistedOverride: inputOverride };
+  }
+  if (vaultOverride !== undefined) {
+    return { effectiveFocus: vaultOverride, persistedOverride: vaultOverride };
+  }
+  return { effectiveFocus: bundledFocus, persistedOverride: undefined };
+}
+
+/**
+ * Resolves the tuned v4 jubeat chart pattern for any imported music file:
+ * 1. Exact SHA-256 content-hash lookup in local Pattern Vault (restores exact v4 pattern, offset, & focus override).
+ * 2. Bundled Package Track Catalog match (applies tuned BPM, focusType, soft arcPrior, & multi-button parameters).
+ * 3. v4 Direct Waveform Onset Peak-Locking + Adaptive Song Structure + Acoustic Focus analysis.
  */
 export async function resolveOrGeneratePattern(
   input: ResolvePatternInput,
@@ -56,43 +88,64 @@ export async function resolveOrGeneratePattern(
     Object.keys(input.customChartsOverride ?? {}).length > 0;
   const hasExplicitOffset = typeof input.offsetMs === 'number' && input.offsetMs !== 0;
 
-  // 1. Reuse exact saved v3 pattern from Pattern Vault when the same music file is re-imported
-  if (!input.forceReanalyze && !hasManualCharts && !input.overrideBpm && !hasExplicitOffset) {
-    const cached = await getVaultPattern(fileHash);
-    if (cached && cached.chartVersion >= CURRENT_CHART_VERSION) {
-      return {
-        fileHash,
-        title: cached.title,
-        artist: cached.artist,
-        bpm: cached.bpm,
-        offsetMs: cached.offsetMs,
-        profileId: cached.profileId,
-        jacket: cached.jacket,
-        charts: cached.charts,
-        matchSource: 'vault',
-        firstOnsetMs: cached.charts.ADV.notes[0]?.timeMs ?? 0,
-        extChordBreakdown: summarizeChartChords(cached.charts.EXT),
-      };
-    }
+  const priorVault = await getVaultPattern(fileHash);
+  const overrideChanged =
+    input.focusOverride !== undefined &&
+    (input.focusOverride ?? undefined) !== priorVault?.focusOverride;
+
+  // 1. Reuse exact saved v4 pattern from Pattern Vault when the same music file is re-imported
+  if (
+    !input.forceReanalyze &&
+    !hasManualCharts &&
+    !input.overrideBpm &&
+    !hasExplicitOffset &&
+    !overrideChanged &&
+    priorVault &&
+    priorVault.chartVersion >= CURRENT_CHART_VERSION &&
+    priorVault.focusType &&
+    priorVault.arcType
+  ) {
+    return {
+      fileHash,
+      title: priorVault.title,
+      artist: priorVault.artist,
+      bpm: priorVault.bpm,
+      offsetMs: priorVault.offsetMs,
+      profileId: priorVault.profileId,
+      focusType: priorVault.focusType,
+      focusOverride: priorVault.focusOverride,
+      arcType: priorVault.arcType,
+      arcConfidence: priorVault.arcConfidence ?? 0,
+      structure: priorVault.structure,
+      jacket: priorVault.jacket,
+      charts: priorVault.charts,
+      matchSource: 'vault',
+      firstOnsetMs: priorVault.charts.ADV.notes[0]?.timeMs ?? 0,
+      extChordBreakdown: summarizeChartChords(priorVault.charts.EXT),
+    };
   }
 
-  // 2. Match against Server/Package Bundled Track Catalog (handles macOS NFD Japanese filenames!)
+  // 2. Match against Server/Package Bundled Track Catalog
   const bundled =
     matchBundledTrackProfile(input.filename, input.fallbackTitle, input.fallbackArtist) ??
-    getBundledProfileById(undefined);
+    getBundledProfileById(priorVault?.profileId);
 
   const effectiveBpm = input.overrideBpm ?? bundled?.bpm;
-  // Preserve any previously tuned per-track offset from Vault if the user did not supply a new one
-  const priorVault = await getVaultPattern(fileHash);
   const effectiveOffset = hasExplicitOffset
     ? Math.round(input.offsetMs!)
     : priorVault?.offsetMs ?? 0;
 
+  const { effectiveFocus, persistedOverride } = resolveEffectiveFocus(
+    input.focusOverride,
+    priorVault?.focusOverride,
+    bundled?.focusType,
+  );
+
   const analyzed = generateChartsFromAudioBuffer(input.decodedBuffer, {
     overrideBpm: effectiveBpm,
-    // Keep chart note timestamps anchored at 0ms acoustic truth; apply track offsetMs cleanly in GameEngine!
     offsetMs: 0,
-    style: bundled?.style,
+    focus: effectiveFocus,
+    arcPrior: bundled?.arcPrior,
     densityBias: bundled?.densityBias,
     chordBias: bundled?.chordBias,
     maxChordSize: bundled?.maxChordSize,
@@ -123,6 +176,11 @@ export async function resolveOrGeneratePattern(
     bpm,
     offsetMs: effectiveOffset,
     profileId: bundled?.id,
+    focusType: analyzed.focusType,
+    focusOverride: persistedOverride,
+    arcType: analyzed.arcType,
+    arcConfidence: analyzed.arcConfidence,
+    structure: analyzed.structure,
     jacket: bundled?.jacket,
     charts,
     updatedAt: Date.now(),
@@ -135,9 +193,14 @@ export async function resolveOrGeneratePattern(
     bpm,
     offsetMs: effectiveOffset,
     profileId: bundled?.id,
+    focusType: analyzed.focusType,
+    focusOverride: persistedOverride,
+    arcType: analyzed.arcType,
+    arcConfidence: analyzed.arcConfidence,
+    structure: analyzed.structure,
     jacket: bundled?.jacket,
     charts,
-    matchSource: bundled ? 'bundled_profile' : 'v3_onset',
+    matchSource: bundled ? 'bundled_profile' : 'v4_onset',
     firstOnsetMs: charts.ADV.notes[0]?.timeMs ?? analyzed.firstOnsetMs,
     extChordBreakdown: summarizeChartChords(charts.EXT),
   };
@@ -172,6 +235,10 @@ export function applyResolvedPatternToMeta(
     fileHash: resolved.fileHash,
     chartVersion: CURRENT_CHART_VERSION,
     patternProfileId: resolved.profileId,
+    focusType: resolved.focusType,
+    arcType: resolved.arcType,
+    arcConfidence: resolved.arcConfidence,
+    structure: resolved.structure,
     jacket: resolved.jacket ?? existing.jacket,
     charts: resolved.charts,
   };

@@ -8,6 +8,54 @@ export type MarkerSkin = 'shutter' | 'ripple' | 'flower' | 'prism';
 
 export type Grade = 'EXC' | 'SSS' | 'SS' | 'S' | 'A' | 'B' | 'C' | 'D' | 'E';
 
+export type ChartFocusType =
+  | 'flower_symmetry'
+  | 'slide_bloom'
+  | 'stream_xcross'
+  | 'chord_anthem'
+  | 'groove_mixphrase'
+  | 'vertical_stomp'
+  | 'vocal_lyrical';
+
+export type ArcArchetype =
+  | 'classic_wave'
+  | 'hot_open'
+  | 'plateau'
+  | 'slow_burn'
+  | 'multi_peak'
+  | 'through_composed'
+  | 'gentle_flat';
+
+export type SectionRole = 'PEAK' | 'GROOVE' | 'BREATHER' | 'RELEASE' | 'BODY';
+
+export type SynthSectionRole =
+  | 'intro'
+  | 'verse'
+  | 'build'
+  | 'chorus'
+  | 'breakdown'
+  | 'final'
+  | 'outro';
+
+export interface SynthSection {
+  fromBar: number;
+  toBar: number;
+  role: SynthSectionRole;
+  energy: number;
+  intensity: number;
+}
+
+export interface SynthArrangement {
+  sections: SynthSection[];
+}
+
+export interface StructureSummary {
+  arcType: ArcArchetype;
+  arcConfidence: number;
+  openingHeat: number;
+  sections: { startMs: number; endMs: number; role: SectionRole }[];
+}
+
 export interface Note {
   id: number;
   timeMs: number;
@@ -40,6 +88,10 @@ export interface SongMeta {
   fileHash?: string;
   chartVersion?: number;
   patternProfileId?: string;
+  focusType?: ChartFocusType;
+  arcType?: ArcArchetype;
+  arcConfidence?: number;
+  structure?: StructureSummary;
   jacketUrl?: string;
   jacket: JacketPalette;
   charts: Record<Difficulty, Chart>;
@@ -125,6 +177,11 @@ export interface PatternVaultEntry {
   bpm: number;
   offsetMs: number;
   profileId?: string;
+  focusType?: ChartFocusType;
+  focusOverride?: ChartFocusType;
+  arcType?: ArcArchetype;
+  arcConfidence?: number;
+  structure?: StructureSummary;
   jacket?: JacketPalette;
   charts: Record<Difficulty, Chart>;
   updatedAt: number;

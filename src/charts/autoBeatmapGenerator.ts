@@ -1,5 +1,21 @@
-import type { Chart, Difficulty, Note } from '../types/game';
+import type {
+  ArcArchetype,
+  Chart,
+  ChartFocusType,
+  Difficulty,
+  StructureSummary,
+} from '../types/game';
 import type { PatternChoreographyStyle, PreferredQuadFamily } from './bundledTrackCatalog';
+import { detectAcousticFocusType } from './chartFocus';
+import { choreograph, type ChoreoEvent } from './choreographer';
+import {
+  analyzeSongStructure,
+  applyOpeningEnding,
+  toStructureSummary,
+  type StructureAnalysis,
+} from './songStructure';
+export { JUBEAT_CHORD_SHAPES } from './patternLibrary';
+export { analyzeChartKeyIns, measureLoopiness } from './choreographer';
 
 export interface ChordBreakdown {
   single: number;
@@ -14,12 +30,19 @@ export interface AutoChartAnalysis {
   durationMs: number;
   charts: Record<Difficulty, Chart>;
   extChordBreakdown: ChordBreakdown;
+  focusType: ChartFocusType;
+  arcType: ArcArchetype;
+  arcConfidence: number;
+  structure: StructureSummary;
 }
 
 export interface AutoChartOptions {
   overrideBpm?: number;
   offsetMs?: number;
+  /** Deprecated legacy field kept for backward compatibility (ignored in v4). */
   style?: PatternChoreographyStyle;
+  focus?: ChartFocusType;
+  arcPrior?: ArcArchetype;
   densityBias?: number;
   chordBias?: number;
   maxChordSize?: 3 | 4;
@@ -31,219 +54,11 @@ export interface AutoChartOptions {
 }
 
 interface DetectedOnset {
-  /** Exact millisecond of the measured sound transient peak in the decoded PCM */
   timeMs: number;
-  /** Relative prominence vs local context (1.0 = threshold, 2.5+ = big drum/vocal accent) */
   strength: number;
-  /** Dominant spectral band driving this transient */
   band: 'low' | 'mid' | 'high';
-  /** Normalized phrase energy (0 = quiet verse/intro, 1 = peak chorus/drop) */
-  sectionEnergy: number;
-  /** Phrase bucket index (~4 bars) for motif continuity */
-  phraseIndex: number;
-  /** True when this onset is a strong local rhythmic downbeat / heavy kick-snare impact */
   isHeavyImpact: boolean;
 }
-
-/**
- * Ergonomic Konami jubeat simultaneous press vocabulary (Row-Major 0..15).
- * EVERY 2-, 3-, and 4-button shape obeys the Two-Hand iPad Rule:
- * at most 2 adjacent panels in left columns (0..1) and at most 2 adjacent panels in right columns (2..3).
- */
-export const JUBEAT_CHORD_SHAPES = {
-  pairsSym: [
-    [5, 6],
-    [9, 10],
-    [4, 7],
-    [8, 11],
-    [1, 2],
-    [13, 14],
-    [0, 3],
-    [12, 15],
-  ] as readonly (readonly [number, number])[],
-
-  pairsVert: [
-    [5, 9],
-    [6, 10],
-    [4, 8],
-    [7, 11],
-    [1, 5],
-    [2, 6],
-    [9, 13],
-    [10, 14],
-  ] as readonly (readonly [number, number])[],
-
-  xCrossCycles: [
-    [
-      [5, 10],
-      [6, 9],
-    ],
-    [
-      [0, 15],
-      [3, 12],
-    ],
-    [
-      [1, 10],
-      [2, 9],
-    ],
-    [
-      [4, 11],
-      [7, 8],
-    ],
-  ] as readonly (readonly [readonly [number, number], readonly [number, number]])[],
-
-  doubleStompCycles: [
-    [
-      [4, 5],
-      [6, 7],
-      [8, 9],
-      [10, 11],
-    ],
-    [
-      [0, 4],
-      [3, 7],
-      [8, 12],
-      [11, 15],
-    ],
-    [
-      [1, 5],
-      [2, 6],
-      [9, 13],
-      [10, 14],
-    ],
-  ] as readonly (readonly (readonly [number, number])[])[],
-
-  // Ergonomic 3-button L-corner & triangle shapes (strictly <= 2 panels per hand!)
-  triples: [
-    [1, 5, 6],
-    [2, 5, 6],
-    [5, 6, 9],
-    [5, 6, 10],
-    [4, 5, 7],
-    [4, 6, 7],
-    [8, 9, 11],
-    [8, 10, 11],
-    [0, 1, 3],
-    [0, 2, 3],
-    [12, 13, 15],
-    [12, 14, 15],
-    [0, 4, 6],
-    [3, 7, 5],
-  ] as readonly (readonly [number, number, number])[],
-
-  // Ergonomic 4-button Quad Smash shapes (strictly 2 left + 2 right!)
-  quadsByFamily: {
-    center_square: [
-      [5, 6, 9, 10],
-      [4, 5, 6, 7],
-      [8, 9, 10, 11],
-      [0, 3, 12, 15],
-    ],
-    four_corners: [
-      [0, 3, 12, 15],
-      [5, 6, 9, 10],
-      [4, 7, 8, 11],
-      [1, 2, 13, 14],
-    ],
-    full_row: [
-      [4, 5, 6, 7],
-      [8, 9, 10, 11],
-      [0, 1, 2, 3],
-      [12, 13, 14, 15],
-    ],
-    bloom: [
-      [5, 6, 9, 10],
-      [0, 3, 12, 15],
-      [1, 2, 13, 14],
-      [4, 7, 8, 11],
-    ],
-  } as Record<PreferredQuadFamily, readonly (readonly [number, number, number, number])[]>,
-};
-
-/**
- * Curated Konami jubeat 4x4 single-note flow motifs grouped by musical style.
- */
-const CHOREOGRAPHY_BANKS: Record<PatternChoreographyStyle, readonly (readonly number[])[]> = {
-  jubeat_classic: [
-    [5, 6, 10, 9],
-    [1, 2, 6, 5],
-    [9, 10, 14, 13],
-    [0, 5, 10, 15],
-    [3, 6, 9, 12],
-    [4, 5, 6, 7],
-    [8, 9, 10, 11],
-    [1, 4, 9, 14],
-  ],
-  cyber_fast: [
-    [0, 1, 2, 3],
-    [7, 6, 5, 4],
-    [8, 9, 10, 11],
-    [15, 14, 13, 12],
-    [1, 6, 9, 14],
-    [2, 5, 10, 13],
-    [0, 4, 9, 13],
-    [3, 7, 10, 14],
-  ],
-  march_anthem: [
-    [0, 3, 4, 7],
-    [8, 11, 12, 15],
-    [5, 6, 9, 10],
-    [0, 1, 5, 6],
-    [3, 2, 6, 5],
-    [12, 13, 9, 10],
-    [15, 14, 10, 9],
-  ],
-  emotional_ballad: [
-    [5, 6, 10, 9],
-    [4, 5, 9, 8],
-    [6, 7, 11, 10],
-    [1, 5, 6, 2],
-    [13, 9, 10, 14],
-    [4, 9, 6, 11],
-  ],
-  jpop_drive: [
-    [4, 5, 6, 7],
-    [11, 10, 9, 8],
-    [1, 2, 6, 5],
-    [12, 8, 9, 13],
-    [15, 11, 10, 14],
-    [0, 5, 6, 3],
-  ],
-  groove_clap: [
-    [5, 6, 5, 6],
-    [9, 10, 9, 10],
-    [4, 7, 5, 6],
-    [8, 11, 9, 10],
-    [1, 2, 9, 10],
-    [13, 14, 5, 6],
-    [0, 3, 12, 15],
-  ],
-  firework_bloom: [
-    [5, 1, 0, 4],
-    [6, 2, 3, 7],
-    [10, 14, 15, 11],
-    [9, 13, 12, 8],
-    [5, 6, 10, 9],
-    [1, 6, 14, 9],
-  ],
-  rock_drive: [
-    [0, 4, 8, 12],
-    [3, 7, 11, 15],
-    [1, 5, 9, 13],
-    [2, 6, 10, 14],
-    [4, 9, 6, 11],
-    [7, 10, 5, 8],
-  ],
-  euro_anthem: [
-    [0, 1, 5, 4],
-    [2, 3, 7, 6],
-    [8, 9, 13, 12],
-    [10, 11, 15, 14],
-    [5, 6, 10, 9],
-    [0, 5, 10, 15],
-    [3, 6, 9, 12],
-  ],
-};
 
 /**
  * Extracts a mono Float32Array from an AudioBuffer.
@@ -295,16 +110,11 @@ export function summarizeChartChords(chart: Chart): ChordBreakdown {
 }
 
 /**
- * v3 Direct Waveform Onset Peak-Locking & Authentic Konami jubeat Multi-Button Engine.
+ * v4 Direct Waveform Onset Peak-Locking + Adaptive Song Structure + Per-Song Focus Choreography.
  *
- * Key upgrades over v2:
- * 1. 5ms hop 3-band log+linear spectral onset flux with parabolic sub-frame peak refinement (±2ms).
- * 2. Every note timestamp is locked DIRECTLY to the real measured acoustic transient peak
- *    in the decoded PCM — ZERO cumulative drift on YouTube MV intros, silence, rubato, or fractional BPM!
- * 3. Full Konami jubeat simultaneous press vocabulary (2-button pairs, X-crosses, double-stomps,
- *    3-button ergonomic triples, 4-button Center Square / Four Corners / Full-Row / Bloom quads).
- * 4. 100% deterministic from audio bytes + bundled profile / fileHash so the same music file
- *    always generates the exact same tuned pattern on any device!
+ * Onset timestamps remain 100% locked to the exact v3 5ms 3-band parabolic acoustic peaks.
+ * Structure detection, per-song focus profiles, motif development, and loop guards drive
+ * WHICH onsets become notes and WHICH panels they occupy across BSC, ADV, and EXT.
  */
 export function generateChartsFromPcm(
   samples: Float32Array,
@@ -318,7 +128,6 @@ export function generateChartsFromPcm(
   const frameCount = Math.floor(samples.length / hopSize);
 
   // 1. Fast 3-band perceptual IIR filterbank (Low <200Hz, Mid 200-2500Hz, High >2500Hz)
-  // Stride by 2 on 44.1/48kHz audio (~22-24kHz effective rate -> 2x faster on iPad with identical ±2ms onset precision!)
   const stride = sampleRate > 28000 ? 2 : 1;
   const effSr = sampleRate / stride;
   const alphaLow = 1 - Math.exp((-2 * Math.PI * 200) / effSr);
@@ -363,7 +172,7 @@ export function generateChartsFromPcm(
     totalRms[f] = Math.sqrt(sT * inv);
   }
 
-  // Hybrid log-compressed + linear onset flux (handles soft piano intros AND loud brickwalled drops!)
+  // Hybrid log-compressed + linear onset flux
   const lowFlux = new Float32Array(frameCount);
   const midFlux = new Float32Array(frameCount);
   const highFlux = new Float32Array(frameCount);
@@ -375,9 +184,18 @@ export function generateChartsFromPcm(
     const mDiff = Math.max(0, midRms[f] - midRms[f - 1]);
     const hDiff = Math.max(0, highRms[f] - highRms[f - 1]);
 
-    const lLog = Math.max(0, Math.log1p(lowRms[f] * logScale) - Math.log1p(lowRms[f - 1] * logScale));
-    const mLog = Math.max(0, Math.log1p(midRms[f] * logScale) - Math.log1p(midRms[f - 1] * logScale));
-    const hLog = Math.max(0, Math.log1p(highRms[f] * logScale) - Math.log1p(highRms[f - 1] * logScale));
+    const lLog = Math.max(
+      0,
+      Math.log1p(lowRms[f] * logScale) - Math.log1p(lowRms[f - 1] * logScale),
+    );
+    const mLog = Math.max(
+      0,
+      Math.log1p(midRms[f] * logScale) - Math.log1p(midRms[f - 1] * logScale),
+    );
+    const hLog = Math.max(
+      0,
+      Math.log1p(highRms[f] * logScale) - Math.log1p(highRms[f - 1] * logScale),
+    );
 
     lowFlux[f] = lLog * 0.65 + lDiff * 4.5;
     midFlux[f] = mLog * 0.65 + mDiff * 4.5;
@@ -393,19 +211,19 @@ export function generateChartsFromPcm(
       : estimateBpmFromFlux(combinedFlux, totalRms, frameSec);
 
   const beatMs = 60000 / estimatedBpm;
-  const phraseMs = beatMs * 16; // 4 bars per musical phrase
+  const phraseMs = beatMs * 16;
   const userOffsetMs = options?.offsetMs ?? 0;
   const sensitivity = Math.max(0.75, Math.min(1.4, options?.onsetSensitivity ?? 1.0));
 
-  // 3. Profile musical energy across 4-bar phrases (so verses breathe and choruses explode!)
+  // Coarse phrase energy for preserving exact v3 silence floor & heavy-impact tagging
   const phraseCount = Math.max(1, Math.ceil(durationMs / phraseMs));
   const phraseRms = new Float32Array(phraseCount);
   let maxPhraseRms = 0.0001;
   let minActivePhraseRms = Infinity;
 
   for (let p = 0; p < phraseCount; p++) {
-    const fStart = Math.max(0, Math.floor(((p * phraseMs) / 1000) / frameSec));
-    const fEnd = Math.min(frameCount, Math.floor((((p + 1) * phraseMs) / 1000) / frameSec));
+    const fStart = Math.max(0, Math.floor((p * phraseMs) / 1000 / frameSec));
+    const fEnd = Math.min(frameCount, Math.floor(((p + 1) * phraseMs) / 1000 / frameSec));
     if (fEnd <= fStart) continue;
     let sum = 0;
     for (let f = fStart; f < fEnd; f++) sum += totalRms[f];
@@ -422,11 +240,14 @@ export function generateChartsFromPcm(
   for (let p = 0; p < phraseCount; p++) {
     phraseEnergy[p] = Math.max(
       0,
-      Math.min(1, (phraseRms[p] - minActivePhraseRms) / Math.max(0.001, maxPhraseRms - minActivePhraseRms)),
+      Math.min(
+        1,
+        (phraseRms[p] - minActivePhraseRms) / Math.max(0.001, maxPhraseRms - minActivePhraseRms),
+      ),
     );
   }
 
-  // 4. Direct Waveform Onset Peak-Picking across the entire track (NO rigid constant-BPM projection!)
+  // 3. Direct Waveform Onset Peak-Picking across the entire track (UNCHANGED from v3!)
   let activeFluxSum = 0;
   let activeFrames = 0;
   for (let f = 0; f < frameCount; f++) {
@@ -439,9 +260,7 @@ export function generateChartsFromPcm(
   const rmsSilenceFloor = Math.max(0.0022, maxPhraseRms * 0.035);
   const fluxSilenceFloor = activeFluxMean * (0.48 / sensitivity);
 
-  // Adaptive local context window (~0.7s centered around each frame)
   const ctxRadius = Math.max(24, Math.round(0.35 / frameSec));
-  // Prefix sum for O(1) moving average lookup
   const prefixFlux = new Float64Array(frameCount + 1);
   for (let f = 0; f < frameCount; f++) {
     prefixFlux[f + 1] = prefixFlux[f] + combinedFlux[f];
@@ -455,12 +274,13 @@ export function generateChartsFromPcm(
     const val = combinedFlux[f];
     if (val < fluxSilenceFloor) continue;
 
-    // Skip silent intro/outro pockets cleanly
-    if (totalRms[f] < rmsSilenceFloor && totalRms[Math.min(frameCount - 1, f + 1)] < rmsSilenceFloor) {
+    if (
+      totalRms[f] < rmsSilenceFloor &&
+      totalRms[Math.min(frameCount - 1, f + 1)] < rmsSilenceFloor
+    ) {
       continue;
     }
 
-    // Strict local peak within ±15ms (attack-leading tie-break: >= left, > right)
     let isPeak = true;
     for (let k = 1; k <= peakWindow; k++) {
       if (combinedFlux[f - k] > val || combinedFlux[f + k] >= val) {
@@ -487,7 +307,7 @@ export function generateChartsFromPcm(
     const subFrameShift =
       Math.abs(denom) > 1e-9 ? Math.max(-0.5, Math.min(0.5, (0.5 * (yL - yR)) / denom)) : 0;
 
-    // Subtract ~2.5ms half-hop bias so visual marker locks right on the leading attack edge!
+    // Subtract ~2ms half-hop bias so visual marker locks right on the leading attack edge!
     const exactTimeMs = Math.round((f + subFrameShift) * frameSec * 1000 - 2 + userOffsetMs);
     if (exactTimeMs < 350 || exactTimeMs > durationMs - 220) continue;
 
@@ -511,8 +331,6 @@ export function generateChartsFromPcm(
 
     const phraseIndex = Math.max(0, Math.min(phraseCount - 1, Math.floor(exactTimeMs / phraseMs)));
     const sectionEnergy = phraseEnergy[phraseIndex] ?? 0.5;
-
-    // Heavy impact = prominent kick/bass or big full-band hit
     const isHeavyImpact =
       (band === 'low' && prominence >= 2.05) ||
       prominence >= 2.65 ||
@@ -522,66 +340,86 @@ export function generateChartsFromPcm(
       timeMs: exactTimeMs,
       strength: prominence,
       band,
-      sectionEnergy,
-      phraseIndex,
       isHeavyImpact,
     });
   }
 
-  // Fallback only for silent/synthetic minimal audio that has < 6 detectable transients
   const onsets =
     detectedOnsets.length >= Math.max(6, Math.floor(durationMs / 4000))
       ? detectedOnsets
       : buildFallbackOnsets(durationMs, beatMs, userOffsetMs);
 
-  const style = options?.style ?? 'jubeat_classic';
+  // 4. Adaptive Song Structure Analyzer (Axis 2)
+  const structure = analyzeSongStructure({
+    frameSec,
+    lowRms,
+    midRms,
+    highRms,
+    totalRms,
+    onsets,
+    durationMs,
+    arcPrior: options?.arcPrior,
+  });
+
+  // 5. Resolve Per-Song Focus Archetype (Axis 1: explicit/bundled OR acoustic DNA)
+  const focusType =
+    options?.focus ??
+    computeAcousticFocusFromPcm(
+      lowRms,
+      midRms,
+      highRms,
+      frameSec,
+      onsets,
+      estimatedBpm,
+      structure,
+    );
+
   const densityBias = options?.densityBias ?? 1.0;
   const chordBias = options?.chordBias ?? 1.0;
   const maxChordSize = options?.maxChordSize ?? 4;
-  const preferredQuadFamily = options?.preferredQuadFamily ?? 'center_square';
+  const preferredQuadFamily = options?.preferredQuadFamily;
   const seed =
     options?.seed ??
     (options?.fileHash
       ? hashStringToSeed(options.fileHash)
       : Math.round(estimatedBpm * 97 + (durationMs % 997)));
 
+  const buildDiffChart = (difficulty: Difficulty, seedOffset: number): Chart => {
+    const selectedEvents = selectEventsByIntensity(
+      onsets,
+      difficulty,
+      estimatedBpm,
+      durationMs,
+      densityBias,
+      structure,
+    );
+    const notes = choreograph(selectedEvents, {
+      difficulty,
+      bpm: estimatedBpm,
+      focus: focusType,
+      seed: seed + seedOffset,
+      chordBias,
+      maxChordSize,
+      preferredQuadFamily,
+      structure,
+    });
+
+    const durationSec = Math.max(1, durationMs / 1000);
+    const realizedNps = notes.length / durationSec;
+    const level =
+      difficulty === 'BSC'
+        ? Math.max(1, Math.min(5, Math.round(realizedNps * 1.65 + 1)))
+        : difficulty === 'ADV'
+          ? Math.max(4, Math.min(8, Math.round(realizedNps * 1.4 + 1.5)))
+          : Math.max(7, Math.min(10, Math.round(realizedNps * 1.2 + 2.2)));
+
+    return { difficulty, level, notes };
+  };
+
   const charts: Record<Difficulty, Chart> = {
-    BSC: choreographOnsetChart(
-      onsets,
-      'BSC',
-      estimatedBpm,
-      durationMs,
-      style,
-      densityBias,
-      chordBias,
-      maxChordSize,
-      preferredQuadFamily,
-      seed + 11,
-    ),
-    ADV: choreographOnsetChart(
-      onsets,
-      'ADV',
-      estimatedBpm,
-      durationMs,
-      style,
-      densityBias,
-      chordBias,
-      maxChordSize,
-      preferredQuadFamily,
-      seed + 37,
-    ),
-    EXT: choreographOnsetChart(
-      onsets,
-      'EXT',
-      estimatedBpm,
-      durationMs,
-      style,
-      densityBias,
-      chordBias,
-      maxChordSize,
-      preferredQuadFamily,
-      seed + 73,
-    ),
+    BSC: buildDiffChart('BSC', 11),
+    ADV: buildDiffChart('ADV', 37),
+    EXT: buildDiffChart('EXT', 73),
   };
 
   const firstOnsetMs = charts.ADV.notes.length > 0 ? charts.ADV.notes[0].timeMs : 0;
@@ -593,6 +431,10 @@ export function generateChartsFromPcm(
     durationMs,
     charts,
     extChordBreakdown,
+    focusType,
+    arcType: structure.arcType,
+    arcConfidence: structure.arcConfidence,
+    structure: toStructureSummary(structure),
   };
 }
 
@@ -605,12 +447,177 @@ export function generateChartsFromAudioBuffer(
 }
 
 /**
- * Estimates BPM via autocorrelation over the active non-silent body of the song (80..186 BPM).
+ * Selects rhythmic events in 4000ms blocks scaled smoothly by the StructureAnalysis intensity curve I(t).
  */
+function selectEventsByIntensity(
+  allOnsets: readonly DetectedOnset[],
+  difficulty: Difficulty,
+  bpm: number,
+  durationMs: number,
+  densityBias: number,
+  structure: StructureAnalysis,
+): ChoreoEvent[] {
+  const durationSec = Math.max(1, durationMs / 1000);
+  const beatMs = 60000 / bpm;
+
+  const baseEps = difficulty === 'BSC' ? 1.45 : difficulty === 'ADV' ? 2.35 : 3.35;
+  const minCap = difficulty === 'BSC' ? 1 : difficulty === 'ADV' ? 2 : 3;
+  const minGapMs =
+    difficulty === 'BSC'
+      ? Math.max(255, beatMs * 0.86)
+      : difficulty === 'ADV'
+        ? Math.max(155, beatMs * 0.44)
+        : Math.max(105, beatMs * 0.23);
+
+  const blockMs = 4000;
+  const blocks = new Map<number, DetectedOnset[]>();
+  for (const onset of allOnsets) {
+    const bIdx = Math.floor(onset.timeMs / blockMs);
+    const list = blocks.get(bIdx) ?? [];
+    list.push(onset);
+    blocks.set(bIdx, list);
+  }
+
+  const chosen: DetectedOnset[] = [];
+  const isThroughComposed = structure.arcType === 'through_composed';
+  const tcKeepRatio = difficulty === 'BSC' ? 0.35 : difficulty === 'ADV' ? 0.55 : 0.72;
+
+  for (const [bIdx, group] of Array.from(blocks.entries()).sort((a, b) => a[0] - b[0])) {
+    const midMs = bIdx * blockMs + blockMs * 0.5;
+    const baseI = structure.intensityAt(midMs);
+    const effI = applyOpeningEnding(baseI, midMs, structure, difficulty);
+    const densityScale = 0.46 + 0.82 * effI;
+    const arcCap = Math.max(minCap, Math.round(4 * baseEps * densityBias * densityScale));
+    const cap = isThroughComposed
+      ? Math.max(
+          minCap,
+          Math.min(
+            Math.round(4 * baseEps * densityBias * 1.65),
+            Math.round(group.length * tcKeepRatio),
+          ),
+        )
+      : arcCap;
+
+    const ranked = [...group].sort((a, b) => b.strength - a.strength);
+    const picked: DetectedOnset[] = [];
+    for (const cand of ranked) {
+      if (picked.length >= cap) break;
+      if (picked.some((p) => Math.abs(p.timeMs - cand.timeMs) < minGapMs)) continue;
+      picked.push(cand);
+    }
+    picked.sort((a, b) => a.timeMs - b.timeMs);
+    chosen.push(...picked);
+  }
+
+  chosen.sort((a, b) => a.timeMs - b.timeMs);
+  const events: DetectedOnset[] = [];
+  for (const ev of chosen) {
+    if (events.length > 0 && ev.timeMs - events[events.length - 1].timeMs < minGapMs) {
+      if (ev.strength > events[events.length - 1].strength) {
+        events[events.length - 1] = ev;
+      }
+      continue;
+    }
+    events.push(ev);
+  }
+
+  const budgetFactor = isThroughComposed ? 1.45 : 1.15;
+  const maxEventsBudget = Math.max(
+    18,
+    Math.round(durationSec * baseEps * densityBias * budgetFactor),
+  );
+  while (events.length > maxEventsBudget) {
+    let weakestIdx = -1;
+    let weakestScore = Infinity;
+    for (let i = 0; i < events.length; i++) {
+      const score = events[i].strength + (events[i].isHeavyImpact ? 1.2 : 0);
+      if (score < weakestScore) {
+        weakestScore = score;
+        weakestIdx = i;
+      }
+    }
+    if (weakestIdx < 0) break;
+    events.splice(weakestIdx, 1);
+  }
+
+  return events;
+}
+
+function computeAcousticFocusFromPcm(
+  lowRms: Float32Array,
+  midRms: Float32Array,
+  highRms: Float32Array,
+  frameSec: number,
+  onsets: readonly DetectedOnset[],
+  bpm: number,
+  structure: StructureAnalysis,
+): ChartFocusType {
+  const fStart = Math.max(0, Math.floor(structure.activeStartMs / 1000 / frameSec));
+  const fEnd = Math.min(lowRms.length, Math.ceil(structure.activeEndMs / 1000 / frameSec));
+
+  let sL = 0;
+  let sM = 0;
+  let sH = 0;
+  for (let f = fStart; f < fEnd; f++) {
+    sL += lowRms[f];
+    sM += midRms[f];
+    sH += highRms[f];
+  }
+  const sumBands = Math.max(1e-6, sL + sM + sH);
+  const bassShare = sL / sumBands;
+  const percShare = sH / sumBands;
+
+  // Compute contrast = p90(I) - p10(I) across active span
+  const samplesI: number[] = [];
+  for (let t = structure.activeStartMs; t <= structure.activeEndMs; t += 1000) {
+    samplesI.push(structure.intensityAt(t));
+  }
+  samplesI.sort((a, b) => a - b);
+  const p10 = samplesI[Math.floor(0.1 * Math.max(0, samplesI.length - 1))] ?? 0.3;
+  const p90 = samplesI[Math.floor(0.9 * Math.max(0, samplesI.length - 1))] ?? 0.7;
+  const contrast = Math.max(0, p90 - p10);
+
+  // Melodic run share (onsets in runs of >= 3 consecutive mid-band hits < 1.1 beats apart)
+  const beatMs = 60000 / Math.max(40, bpm);
+  const inMelodic = new Uint8Array(onsets.length);
+  for (let i = 2; i < onsets.length; i++) {
+    if (
+      onsets[i].band === 'mid' &&
+      onsets[i - 1].band === 'mid' &&
+      onsets[i - 2].band === 'mid' &&
+      onsets[i].timeMs - onsets[i - 1].timeMs <= beatMs * 1.1 &&
+      onsets[i - 1].timeMs - onsets[i - 2].timeMs <= beatMs * 1.1
+    ) {
+      inMelodic[i] = 1;
+      inMelodic[i - 1] = 1;
+      inMelodic[i - 2] = 1;
+    }
+  }
+  let melodicCount = 0;
+  let offbeatCount = 0;
+  const phaseAnchor = onsets[0]?.timeMs ?? 0;
+  for (let i = 0; i < onsets.length; i++) {
+    if (inMelodic[i]) melodicCount++;
+    const phase = (((onsets[i].timeMs - phaseAnchor) % beatMs) + beatMs) % beatMs / beatMs;
+    if (phase >= 0.2 && phase <= 0.8) offbeatCount++;
+  }
+  const melodicRunShare = onsets.length > 0 ? melodicCount / onsets.length : 0;
+  const offbeatShare = onsets.length > 0 ? offbeatCount / onsets.length : 0;
+
+  return detectAcousticFocusType({
+    bpm,
+    bassShare,
+    percShare,
+    contrast,
+    meanIntensity: structure.meanEnergy,
+    melodicRunShare,
+    offbeatShare,
+  });
+}
+
 function estimateBpmFromFlux(flux: Float32Array, rms: Float32Array, frameSec: number): number {
   if (flux.length < 200) return 128;
 
-  // Skip leading MV silence so autocorrelation analyzes actual music
   let startFrame = 0;
   for (let f = 0; f < rms.length; f++) {
     if (rms[f] > 0.01) {
@@ -622,7 +629,6 @@ function estimateBpmFromFlux(flux: Float32Array, rms: Float32Array, frameSec: nu
   const maxEvalFrames = Math.min(flux.length - startFrame, Math.floor(48 / frameSec));
   if (maxEvalFrames < 180) return 128;
 
-  // Downsample flux by 2 (~10ms) for fast autocorrelation
   const dsLen = Math.floor(maxEvalFrames / 2);
   const dsFlux = new Float32Array(dsLen);
   const dsSec = frameSec * 2;
@@ -665,360 +671,16 @@ function estimateBpmFromFlux(flux: Float32Array, rms: Float32Array, frameSec: nu
 function buildFallbackOnsets(durationMs: number, beatMs: number, offsetMs: number): DetectedOnset[] {
   const list: DetectedOnset[] = [];
   const stepMs = beatMs / 2;
-  const phraseMs = beatMs * 16;
   let idx = 0;
   for (let t = Math.max(500, beatMs + offsetMs); t < durationMs - 300; t += stepMs) {
     const isDown = idx % 2 === 0;
-    const phraseIndex = Math.floor(t / phraseMs);
     list.push({
       timeMs: Math.round(t),
       strength: isDown ? 2.6 : 1.7,
       band: isDown ? 'low' : 'mid',
-      sectionEnergy: phraseIndex % 2 === 1 ? 0.85 : 0.45,
-      phraseIndex,
       isHeavyImpact: idx % 8 === 0,
     });
     idx++;
   }
   return list;
-}
-
-function choreographOnsetChart(
-  allOnsets: readonly DetectedOnset[],
-  difficulty: Difficulty,
-  bpm: number,
-  durationMs: number,
-  style: PatternChoreographyStyle,
-  densityBias: number,
-  chordBias: number,
-  maxChordSize: 3 | 4,
-  preferredQuadFamily: PreferredQuadFamily,
-  seed: number,
-): Chart {
-  const durationSec = Math.max(1, durationMs / 1000);
-  const beatMs = 60000 / bpm;
-  const phraseDurationSec = (beatMs * 16) / 1000;
-
-  // Target rhythmic EVENTS per second (multi-button chords count as 1 event timestamp!)
-  const targetEps =
-    (difficulty === 'BSC' ? 1.45 : difficulty === 'ADV' ? 2.35 : 3.35) * densityBias;
-  const maxEventsBudget = Math.max(18, Math.round(durationSec * targetEps));
-
-  // Minimum time gap between successive events (enforces readability & zero spam)
-  const minGapMs =
-    difficulty === 'BSC'
-      ? Math.max(255, beatMs * 0.86)
-      : difficulty === 'ADV'
-        ? Math.max(155, beatMs * 0.44)
-        : Math.max(105, beatMs * 0.23);
-
-  // Group onsets by musical phrase so verses stay breathable and choruses shine!
-  const phraseGroups = new Map<number, DetectedOnset[]>();
-  for (const onset of allOnsets) {
-    const arr = phraseGroups.get(onset.phraseIndex) ?? [];
-    arr.push(onset);
-    phraseGroups.set(onset.phraseIndex, arr);
-  }
-
-  const chosenEvents: DetectedOnset[] = [];
-  for (const [, group] of Array.from(phraseGroups.entries()).sort((a, b) => a[0] - b[0])) {
-    const avgEnergy = group.reduce((s, o) => s + o.sectionEnergy, 0) / Math.max(1, group.length);
-    const energyScale = 0.62 + avgEnergy * 0.68;
-    const phraseCap = Math.max(
-      difficulty === 'BSC' ? 4 : difficulty === 'ADV' ? 6 : 8,
-      Math.round(phraseDurationSec * targetEps * energyScale),
-    );
-
-    // Pick strongest acoustic transients in this phrase while respecting minGapMs
-    const ranked = [...group].sort((a, b) => b.strength - a.strength);
-    const picked: DetectedOnset[] = [];
-    for (const cand of ranked) {
-      if (picked.length >= phraseCap) break;
-      if (picked.some((p) => Math.abs(p.timeMs - cand.timeMs) < minGapMs)) continue;
-      picked.push(cand);
-    }
-    picked.sort((a, b) => a.timeMs - b.timeMs);
-    chosenEvents.push(...picked);
-  }
-
-  chosenEvents.sort((a, b) => a.timeMs - b.timeMs);
-  const events: DetectedOnset[] = [];
-  for (const ev of chosenEvents) {
-    if (events.length > 0 && ev.timeMs - events[events.length - 1].timeMs < minGapMs) {
-      // Keep the stronger of two too-close boundary events
-      if (ev.strength > events[events.length - 1].strength) {
-        events[events.length - 1] = ev;
-      }
-      continue;
-    }
-    events.push(ev);
-  }
-
-  // Trim weakest events if above global event budget
-  while (events.length > maxEventsBudget) {
-    let weakestIdx = -1;
-    let weakestScore = Infinity;
-    for (let i = 0; i < events.length; i++) {
-      const score = events[i].strength + (events[i].isHeavyImpact ? 1.2 : 0);
-      if (score < weakestScore) {
-        weakestScore = score;
-        weakestIdx = i;
-      }
-    }
-    if (weakestIdx < 0) break;
-    events.splice(weakestIdx, 1);
-  }
-
-  // Assign authentic Konami jubeat 4x4 choreography with 1-, 2-, 3-, and 4-button patterns!
-  const bank = CHOREOGRAPHY_BANKS[style] ?? CHOREOGRAPHY_BANKS.jubeat_classic;
-  const quads = JUBEAT_CHORD_SHAPES.quadsByFamily[preferredQuadFamily] ?? JUBEAT_CHORD_SHAPES.quadsByFamily.center_square;
-
-  let prng = seed >>> 0;
-  const nextRand = () => {
-    prng = (prng * 1664525 + 1013904223) >>> 0;
-    return prng / 0xffffffff;
-  };
-
-  const chorusMotifA = bank[Math.floor(nextRand() * bank.length)];
-  const chorusMotifB = bank[(Math.floor(nextRand() * bank.length) + 1) % bank.length];
-  const stompCycle =
-    JUBEAT_CHORD_SHAPES.doubleStompCycles[
-      Math.floor(nextRand() * JUBEAT_CHORD_SHAPES.doubleStompCycles.length)
-    ];
-  const xCrossCycle =
-    JUBEAT_CHORD_SHAPES.xCrossCycles[
-      Math.floor(nextRand() * JUBEAT_CHORD_SHAPES.xCrossCycles.length)
-    ];
-
-  const notes: Note[] = [];
-  let nextId = 1;
-  let lastPanels = new Set<number>();
-  let lastEventTimeMs = -9999;
-  let lastQuadIdx = -999;
-  let lastTripleIdx = -999;
-  let currentPhrase = -1;
-  let activeMotif = bank[0];
-  let stepInMotif = 0;
-  let reverseMotif = false;
-  let stompStep = 0;
-  let xCrossStep = 0;
-  let quadCursor = 0;
-  let tripleCursor = 0;
-  let pairCursor = 0;
-
-  // Thresholds scaled by chordBias so punchy EDM/rock gets juicy chords and ballads stay tasteful
-  const cb = Math.max(0.65, Math.min(1.4, chordBias));
-
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    const isFinalEvent = i === events.length - 1;
-    const isPhraseStart = ev.phraseIndex !== currentPhrase;
-
-    if (isPhraseStart) {
-      currentPhrase = ev.phraseIndex;
-      if (ev.sectionEnergy > 0.68) {
-        activeMotif = ev.phraseIndex % 2 === 0 ? chorusMotifA : chorusMotifB;
-      } else {
-        activeMotif = bank[(ev.phraseIndex + Math.floor(nextRand() * 2)) % bank.length];
-      }
-      reverseMotif = ev.phraseIndex % 4 === 3;
-      stepInMotif = 0;
-    }
-
-    const gapFromPrev = ev.timeMs - lastEventTimeMs;
-    const highEnergy = ev.sectionEnergy >= 0.6;
-    const peakChorus = ev.sectionEnergy >= 0.72;
-
-    // Decide simultaneous chord size (1, 2, 3, or 4 panels) based on difficulty + acoustic impact!
-    let chosenPanels: number[] | null = null;
-
-    if (isFinalEvent && events.length >= 6) {
-      // Iconic jubeat finale chord!
-      if (difficulty === 'BSC') {
-        chosenPanels = [5, 6];
-      } else if (difficulty === 'ADV') {
-        chosenPanels = maxChordSize >= 4 ? [5, 6, 9, 10] : [1, 5, 6];
-      } else {
-        chosenPanels = maxChordSize >= 4 ? [...quads[0]] : [5, 6, 10];
-      }
-    } else if (difficulty === 'EXT') {
-      // 4-Button Quad Smash on major drop impacts / phrase bursts (spaced out for impact!)
-      const quadReady =
-        i >= 4 &&
-        maxChordSize >= 4 &&
-        i - lastQuadIdx >= Math.max(10, Math.round(14 / cb)) &&
-        gapFromPrev >= Math.max(180, beatMs * 0.45) &&
-        ((isPhraseStart && highEnergy && ev.isHeavyImpact) ||
-          (peakChorus && ev.strength >= 2.75 / cb) ||
-          (i === Math.floor(events.length * 0.5) && ev.isHeavyImpact));
-
-      // 3-Button Ergonomic Triple Press on big chorus accents
-      const tripleReady =
-        i >= 2 &&
-        !quadReady &&
-        i - lastTripleIdx >= Math.max(6, Math.round(8 / cb)) &&
-        gapFromPrev >= Math.max(145, beatMs * 0.36) &&
-        ((highEnergy && ev.isHeavyImpact && ev.strength >= 2.25 / cb) ||
-          (isPhraseStart && ev.strength >= 1.95 / cb));
-
-      // 2-Button Pairs / X-Crosses / Alternating Double-Stomps (signature jubeat backbone!)
-      const doubleReady =
-        !quadReady &&
-        !tripleReady &&
-        gapFromPrev >= Math.max(120, beatMs * 0.3) &&
-        (ev.isHeavyImpact ||
-          (highEnergy && i % 2 === 0) ||
-          (ev.band === 'low' && ev.strength >= 1.75 / cb) ||
-          (style === 'groove_clap' && i % 3 === 0));
-
-      if (quadReady) {
-        chosenPanels = [...quads[quadCursor % quads.length]];
-        quadCursor++;
-        lastQuadIdx = i;
-      } else if (tripleReady) {
-        chosenPanels = [...JUBEAT_CHORD_SHAPES.triples[tripleCursor % JUBEAT_CHORD_SHAPES.triples.length]];
-        tripleCursor++;
-        lastTripleIdx = i;
-      } else if (doubleReady) {
-        chosenPanels = pickTwoButtonShape(
-          style,
-          ev,
-          stompCycle,
-          xCrossCycle,
-          stompStep++,
-          xCrossStep++,
-          pairCursor++,
-          peakChorus,
-        );
-      }
-    } else if (difficulty === 'ADV') {
-      // ADV: frequent 2-button pairs, X-crosses, double-stomps + occasional 3-button climax triples
-      const tripleReady =
-        i >= 3 &&
-        i - lastTripleIdx >= Math.max(11, Math.round(14 / cb)) &&
-        gapFromPrev >= Math.max(210, beatMs * 0.5) &&
-        ((peakChorus && ev.isHeavyImpact && ev.strength >= 2.45 / cb) ||
-          (i === Math.floor(events.length * 0.65) && ev.isHeavyImpact));
-
-      const doubleReady =
-        !tripleReady &&
-        gapFromPrev >= Math.max(175, beatMs * 0.42) &&
-        ((highEnergy && (ev.isHeavyImpact || i % 3 === 0)) ||
-          (isPhraseStart && ev.strength >= 1.85 / cb) ||
-          (ev.band === 'low' && ev.strength >= 2.2 / cb));
-
-      if (tripleReady) {
-        chosenPanels = [...JUBEAT_CHORD_SHAPES.triples[tripleCursor % JUBEAT_CHORD_SHAPES.triples.length]];
-        tripleCursor++;
-        lastTripleIdx = i;
-      } else if (doubleReady) {
-        chosenPanels = pickTwoButtonShape(
-          style,
-          ev,
-          stompCycle,
-          xCrossCycle,
-          stompStep++,
-          xCrossStep++,
-          pairCursor++,
-          peakChorus,
-        );
-      }
-    } else {
-      // BSC: mostly clean single-button flow + welcoming 2-button symmetrical chorus downbeats!
-      const doubleReady =
-        gapFromPrev >= Math.max(300, beatMs * 0.85) &&
-        ((isPhraseStart && highEnergy) || (peakChorus && ev.isHeavyImpact && i % 4 === 0));
-
-      if (doubleReady) {
-        const sym = JUBEAT_CHORD_SHAPES.pairsSym[pairCursor % 4]; // center-friendly [5,6], [9,10], [4,7], [8,11]
-        pairCursor++;
-        chosenPanels = [...sym];
-      }
-    }
-
-    if (!chosenPanels) {
-      // Crisp single-note choreography motif
-      const motifPos = reverseMotif ? 3 - (stepInMotif % 4) : stepInMotif % 4;
-      let panel = activeMotif[motifPos];
-
-      if (
-        lastPanels.has(panel) &&
-        gapFromPrev < 175 &&
-        style !== 'groove_clap'
-      ) {
-        const row = Math.floor(panel / 4);
-        const col = panel % 4;
-        panel = row * 4 + ((col + 1) % 4);
-      }
-      chosenPanels = [panel];
-      stepInMotif++;
-    } else if (gapFromPrev < 175 && chosenPanels.length === 2) {
-      // Avoid repeating identical 2-button panels on fast consecutive double-stomps
-      const overlap = chosenPanels.every((p) => lastPanels.has(p));
-      if (overlap) {
-        chosenPanels = chosenPanels.map((p) => (p + 4) % 16);
-      }
-    }
-
-    // Deduplicate & sort panels cleanly for this timestamp
-    const uniquePanels = Array.from(new Set(chosenPanels)).sort((a, b) => a - b);
-    for (const panel of uniquePanels) {
-      notes.push({ id: nextId++, timeMs: ev.timeMs, panel });
-    }
-    lastPanels = new Set(uniquePanels);
-    lastEventTimeMs = ev.timeMs;
-  }
-
-  // Authentic jubeat level rating (1..10) based on realized NPS & multi-button complexity
-  const realizedNps = notes.length / durationSec;
-  const level =
-    difficulty === 'BSC'
-      ? Math.max(1, Math.min(5, Math.round(realizedNps * 1.65 + 1)))
-      : difficulty === 'ADV'
-        ? Math.max(4, Math.min(8, Math.round(realizedNps * 1.4 + 1.5)))
-        : Math.max(7, Math.min(10, Math.round(realizedNps * 1.2 + 2.2)));
-
-  notes.sort((a, b) => a.timeMs - b.timeMs || a.panel - b.panel);
-  return { difficulty, level, notes };
-}
-
-function pickTwoButtonShape(
-  style: PatternChoreographyStyle,
-  ev: DetectedOnset,
-  stompCycle: readonly (readonly [number, number])[],
-  xCrossCycle: readonly [readonly [number, number], readonly [number, number]],
-  stompStep: number,
-  xCrossStep: number,
-  pairCursor: number,
-  peakChorus: boolean,
-): number[] {
-  // Style-specific signature 2-button patterns!
-  if (style === 'firework_bloom' && peakChorus) {
-    // Expanding pairs: center -> outer!
-    return pairCursor % 2 === 0 ? [5, 6] : [4, 7];
-  }
-  if (style === 'groove_clap') {
-    const groovePairs: readonly [number, number][] = [
-      [5, 6],
-      [9, 10],
-      [4, 7],
-      [8, 11],
-    ];
-    return [...groovePairs[pairCursor % groovePairs.length]];
-  }
-  if (style === 'cyber_fast' || style === 'euro_anthem') {
-    // Alternating X-crosses & symmetrical pairs
-    if (pairCursor % 3 !== 0) {
-      return [...xCrossCycle[xCrossStep % xCrossCycle.length]];
-    }
-    return [...JUBEAT_CHORD_SHAPES.pairsSym[pairCursor % JUBEAT_CHORD_SHAPES.pairsSym.length]];
-  }
-  if (style === 'rock_drive' || style === 'jpop_drive' || (peakChorus && ev.band === 'low')) {
-    // Driving alternating left/right double-stomps!
-    return [...stompCycle[stompStep % stompCycle.length]];
-  }
-  if (ev.band === 'high') {
-    return [...JUBEAT_CHORD_SHAPES.pairsVert[pairCursor % JUBEAT_CHORD_SHAPES.pairsVert.length]];
-  }
-  return [...JUBEAT_CHORD_SHAPES.pairsSym[pairCursor % JUBEAT_CHORD_SHAPES.pairsSym.length]];
 }
