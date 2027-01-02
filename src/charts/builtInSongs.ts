@@ -1,4 +1,17 @@
-import type { ArcArchetype, Chart, ChartFocusType, Difficulty, SongMeta } from '../types/game';
+import type {
+  ArcArchetype,
+  Chart,
+  ChartFocusType,
+  Difficulty,
+  EntryTeachingMethod,
+  SongMeta,
+} from '../types/game';
+import {
+  buildAcousticArrangement,
+  CRADLE_STARLIGHT_SPEC,
+  totalBarsOfAcousticSpec,
+  type AcousticTrackSpec,
+} from '../audio/acousticTrackSynthesizer';
 import {
   defaultArrangement,
   sectionAtBar,
@@ -6,16 +19,145 @@ import {
 } from '../audio/trackSynthesizer';
 import type { PreferredQuadFamily } from './bundledTrackCatalog';
 import { choreograph, type ChoreoEvent } from './choreographer';
+import { choreographEntryMethod } from './entryMethodCharts';
 import { structureFromArrangement, toStructureSummary } from './songStructure';
 
 export interface BuiltInSongEntry {
   meta: SongMeta;
   recipe: SynthTrackRecipe;
+  acousticSpec?: AcousticTrackSpec;
 }
 
 /**
- * Generates authentic Konami jubeat v4 charts locked 1:1 to each built-in track's
- * SynthArrangement, real synth kicks/snares/melodies/bass, swing timing, Focus Archetype, and Arc.
+ * Generates synced charts for pure-acoustic multi-section tracks (e.g., Track 01 《搖籃的星光》):
+ * - BSC uses the invisible EntryTeachingMethod curriculum (e.g., center_timing on LV.01)
+ * - ADV and EXT use the full v4 3-Axis Engine locked 1:1 to piano, guitar, bass & drum phrasing.
+ */
+function buildAcousticSyncedCharts(
+  spec: AcousticTrackSpec,
+  levels: Record<Difficulty, number>,
+  seed: number,
+  focusType: ChartFocusType,
+  arcType: ArcArchetype,
+  quadFamily: PreferredQuadFamily,
+  entryMethod: EntryTeachingMethod,
+): { charts: Record<Difficulty, Chart>; structure: ReturnType<typeof toStructureSummary> } {
+  const beatMs = 60000 / spec.bpm;
+  const stepMs = beatMs / spec.stepsPerBeat;
+  const stepsPerBar = spec.beatsPerBar * spec.stepsPerBeat;
+  const arr = buildAcousticArrangement(spec);
+  const structure = structureFromArrangement(arr, spec.bpm, arcType);
+
+  const makeChart = (difficulty: Difficulty): Chart => {
+    const events: ChoreoEvent[] = [];
+    let globalBar = 0;
+
+    for (const sec of spec.sections) {
+      const isIntro = sec.role === 'intro';
+      const isOutro = sec.role === 'outro';
+      const isChorus = sec.role === 'chorus' || sec.role === 'final';
+
+      for (let b = 0; b < sec.bars; b++) {
+        if (isOutro && b >= 1) {
+          globalBar++;
+          continue;
+        }
+        // Start gracefully on bar 1 of intro so players settle into the acoustic opening
+        if (isIntro && b === 0) {
+          globalBar++;
+          continue;
+        }
+
+        const barStartMs = globalBar * spec.beatsPerBar * beatMs;
+        const melBar = sec.melody[b % sec.melody.length];
+
+        for (let st = 0; st < stepsPerBar; st++) {
+          const hasMel = melBar[st] !== null && melBar[st] !== undefined;
+          const isDownbeat = st === 0;
+          const isHalfBar = st === 4;
+          const isBeat = st % spec.stepsPerBeat === 0;
+          const hasKick = sec.drums > 0 && (st === 0 || st === 5);
+          const hasSnare = sec.drums > 0 && (st === 2 || st === 6);
+
+          let placeNote = false;
+          if (difficulty === 'BSC') {
+            // Spacious downbeats & half-bar beats (plus melody backbeats on choruses)
+            if (isOutro) {
+              placeNote = isDownbeat;
+            } else if (isIntro) {
+              placeNote = isDownbeat || isHalfBar;
+            } else if (isChorus) {
+              placeNote = isBeat && (hasMel || isDownbeat || isHalfBar);
+            } else {
+              placeNote = isDownbeat || isHalfBar || (hasSnare && hasMel);
+            }
+          } else if (difficulty === 'ADV') {
+            if (isOutro) {
+              placeNote = isDownbeat;
+            } else if (isIntro) {
+              placeNote = isBeat && (hasMel || isDownbeat);
+            } else {
+              placeNote = isBeat ? hasMel || hasKick || hasSnare || isDownbeat : isChorus && hasMel;
+            }
+          } else {
+            // EXT: expressive vocal/piano melody + acoustic rhythm phrasing
+            if (isOutro) {
+              placeNote = isDownbeat;
+            } else if (isIntro) {
+              placeNote = hasMel || isDownbeat;
+            } else {
+              placeNote = hasMel || hasKick || hasSnare;
+            }
+          }
+
+          if (!placeNote) continue;
+          const timeMs = Math.round(barStartMs + st * stepMs);
+          const strength = isDownbeat ? 2.8 : hasSnare ? 2.3 : hasMel ? 1.95 : 1.5;
+          const band: 'low' | 'mid' | 'high' = hasKick && !hasMel ? 'low' : hasSnare && !hasMel ? 'high' : 'mid';
+          const isHeavyImpact = isDownbeat || (isChorus && isHalfBar);
+          events.push({ timeMs, strength, band, isHeavyImpact });
+        }
+
+        globalBar++;
+      }
+    }
+
+    const seedOffset = difficulty === 'BSC' ? 11 : difficulty === 'ADV' ? 37 : 73;
+    const notes =
+      difficulty === 'BSC'
+        ? choreographEntryMethod(events, {
+            method: entryMethod,
+            bpm: spec.bpm,
+            seed: seed * 31 + seedOffset,
+          })
+        : choreograph(events, {
+            difficulty,
+            bpm: spec.bpm,
+            focus: focusType,
+            seed: seed * 31 + seedOffset,
+            chordBias: 1.0,
+            maxChordSize: 4,
+            preferredQuadFamily: quadFamily,
+            structure,
+          });
+
+    return { difficulty, level: levels[difficulty], notes };
+  };
+
+  return {
+    charts: {
+      BSC: makeChart('BSC'),
+      ADV: makeChart('ADV'),
+      EXT: makeChart('EXT'),
+    },
+    structure: toStructureSummary(structure),
+  };
+}
+
+/**
+ * Generates authentic v4 charts locked 1:1 to each built-in synth track's SynthArrangement:
+ * - BSC uses the track's invisible EntryTeachingMethod (step-by-step skill feel without labels)
+ * - ADV & EXT use the full v4 3-Axis Engine (Focus x Arc x Motif Development x LoopGuard).
  */
 function buildRecipeSyncedCharts(
   recipe: SynthTrackRecipe,
@@ -24,6 +166,7 @@ function buildRecipeSyncedCharts(
   focusType: ChartFocusType,
   arcType: ArcArchetype,
   quadFamily: PreferredQuadFamily,
+  entryMethod: EntryTeachingMethod,
 ): { charts: Record<Difficulty, Chart>; structure: ReturnType<typeof toStructureSummary> } {
   const beatMs = 60000 / recipe.bpm;
   const stepMs = beatMs / 4;
@@ -47,9 +190,8 @@ function buildRecipeSyncedCharts(
   const makeChart = (difficulty: Difficulty): Chart => {
     const events: ChoreoEvent[] = [];
     const firstSec = sectionAtBar(arr, 0);
-    // Hot-open / plateau tracks start right on bar 0; classic/slow-burn intros start cleanly at bar 1
     const startBar = firstSec.role === 'intro' ? 1 : 0;
-    const endBar = recipe.bars - 2; // Outro starts at bars - 2
+    const endBar = recipe.bars - 2;
 
     for (let bar = startBar; bar < endBar; bar++) {
       const barStartMs = bar * 4 * beatMs;
@@ -86,22 +228,17 @@ function buildRecipeSyncedCharts(
             placeNote = (isChorus || (isBuild && sec.intensity >= 0.6)) && hasMelody;
           }
         } else {
-          // EXT: respects musical arrangement intensity (calm intro/breakdown -> climbing build -> full chorus/plateau!)
           if (isIntro || isBreakdown) {
             placeNote = step % 4 === 0 && (hasKick || hasMelody || hasSnare);
           } else if (sec.intensity < 0.4) {
-            // Early quiet verse (e.g. slow_burn verse): crisp quarters + select melody 8ths
             placeNote =
               (step % 4 === 0 && (hasKick || hasSnare || hasMelody)) ||
               (step % 2 === 0 && step < 8 && hasMelody);
           } else if (sec.intensity < 0.56) {
-            // Mid build: solid 8th-note groove
             placeNote = step % 2 === 0 && (hasMelody || hasKick || hasSnare);
           } else if (sec.intensity < 0.72) {
-            // Rising high build: 8ths + melody 16ths
             placeNote = (step % 2 === 0 && (hasMelody || hasKick || hasSnare)) || hasMelody;
           } else {
-            // Full chorus / final / hot-open / plateau energy
             placeNote =
               hasMelody || hasKick || hasSnare || (isChorus && hasBass && step % 2 === 0);
           }
@@ -124,21 +261,27 @@ function buildRecipeSyncedCharts(
       }
     }
 
-    // Final climax chord right on the outro downbeat kick (bar = recipe.bars - 2, step 0)
     const finalMs = Math.round((recipe.bars - 2) * 4 * beatMs);
     events.push({ timeMs: finalMs, strength: 3.2, band: 'low', isHeavyImpact: true });
 
     const seedOffset = difficulty === 'BSC' ? 11 : difficulty === 'ADV' ? 37 : 73;
-    const notes = choreograph(events, {
-      difficulty,
-      bpm: recipe.bpm,
-      focus: focusType,
-      seed: seed * 31 + seedOffset,
-      chordBias: 1.18,
-      maxChordSize: 4,
-      preferredQuadFamily: quadFamily,
-      structure,
-    });
+    const notes =
+      difficulty === 'BSC'
+        ? choreographEntryMethod(events, {
+            method: entryMethod,
+            bpm: recipe.bpm,
+            seed: seed * 31 + seedOffset,
+          })
+        : choreograph(events, {
+            difficulty,
+            bpm: recipe.bpm,
+            focus: focusType,
+            seed: seed * 31 + seedOffset,
+            chordBias: 1.18,
+            maxChordSize: 4,
+            preferredQuadFamily: quadFamily,
+            structure,
+          });
 
     return { difficulty, level: levels[difficulty], notes };
   };
@@ -153,16 +296,37 @@ function buildRecipeSyncedCharts(
   };
 }
 
+// Compatible metadata recipe wrapper for Track 01 (actual audio renders via CRADLE_STARLIGHT_SPEC)
+const CRADLE_STARLIGHT_RECIPE_META: SynthTrackRecipe = {
+  id: CRADLE_STARLIGHT_SPEC.id,
+  bpm: CRADLE_STARLIGHT_SPEC.bpm,
+  bars: totalBarsOfAcousticSpec(CRADLE_STARLIGHT_SPEC),
+  chords: [
+    [48, 52, 55, 60],
+    [45, 48, 52, 57],
+    [41, 45, 48, 53],
+    [43, 47, 50, 55],
+  ],
+  melodyA: [72, null, 74, null, 76, null, 79, null, 76, null, 74, null, 72, null, null, null],
+  melodyB: [79, null, 81, null, 79, null, 76, null, 74, null, 76, null, 72, null, null, null],
+  bassPattern: [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0],
+  leadWave: 'triangle',
+  chordWave: 'sine',
+  swing: 0,
+  drumStyle: 'pop',
+  arrangement: buildAcousticArrangement(CRADLE_STARLIGHT_SPEC),
+};
+
 const RECIPES: SynthTrackRecipe[] = [
   {
     id: 'morning-ripple',
     bpm: 120,
-    bars: 30, // 60s — classic_wave
+    bars: 30,
     chords: [
-      [60, 64, 67, 71], // Cmaj7
-      [57, 60, 64, 67], // Am7
-      [65, 69, 72, 76], // Fmaj7
-      [67, 71, 74, 77], // G7
+      [60, 64, 67, 71],
+      [57, 60, 64, 67],
+      [65, 69, 72, 76],
+      [67, 71, 74, 77],
     ],
     melodyA: [72, null, 74, null, 76, null, 79, null, 76, null, 74, null, 72, null, null, null],
     melodyB: [76, null, 79, 76, 81, null, 79, null, 76, 74, 72, null, 74, null, 76, null],
@@ -176,12 +340,12 @@ const RECIPES: SynthTrackRecipe[] = [
   {
     id: 'pastel-skyway',
     bpm: 138,
-    bars: 34, // ~59s — hot_open (no intro, no breakdown!)
+    bars: 34,
     chords: [
-      [62, 66, 69, 73], // Dmaj7
-      [59, 62, 66, 69], // Bm7
-      [67, 71, 74, 78], // Gmaj7
-      [69, 73, 76, 79], // A7
+      [62, 66, 69, 73],
+      [59, 62, 66, 69],
+      [67, 71, 74, 78],
+      [69, 73, 76, 79],
     ],
     melodyA: [74, null, 78, null, 81, null, 78, 76, 74, null, 71, null, 73, null, 74, null],
     melodyB: [81, 78, 74, 78, 83, null, 81, 78, 76, null, 78, 81, 78, null, 74, null],
@@ -203,12 +367,12 @@ const RECIPES: SynthTrackRecipe[] = [
   {
     id: 'knit-prism',
     bpm: 152,
-    bars: 36, // ~57s — slow_burn (continuous layer stack, no breakdown!)
+    bars: 36,
     chords: [
-      [65, 69, 72, 76], // Fmaj7
-      [67, 71, 74, 79], // G6
-      [64, 67, 71, 74], // Em7
-      [57, 60, 64, 69], // Am
+      [65, 69, 72, 76],
+      [67, 71, 74, 79],
+      [64, 67, 71, 74],
+      [57, 60, 64, 69],
     ],
     melodyA: [76, null, 77, 79, null, 81, null, 79, 76, null, 72, null, 74, 76, null, null],
     melodyB: [81, 79, 76, 81, 84, null, 81, 79, 77, 76, 74, 76, 79, null, 81, 79],
@@ -231,12 +395,12 @@ const RECIPES: SynthTrackRecipe[] = [
   {
     id: 'radiant-overdrive',
     bpm: 175,
-    bars: 40, // ~55s — plateau (relentless high-energy trance!)
+    bars: 40,
     chords: [
-      [64, 67, 71, 76], // Em
-      [60, 64, 67, 72], // C
-      [62, 66, 69, 74], // D
-      [59, 63, 66, 71], // B
+      [64, 67, 71, 76],
+      [60, 64, 67, 72],
+      [62, 66, 69, 74],
+      [59, 63, 66, 71],
     ],
     melodyA: [76, 79, 83, null, 81, 79, 76, null, 74, 76, 79, null, 78, null, 76, null],
     melodyB: [83, 81, 79, 83, 88, 86, 83, 81, 79, 81, 83, 79, 78, 81, 83, null],
@@ -257,6 +421,15 @@ const RECIPES: SynthTrackRecipe[] = [
   },
 ];
 
+const builtCradle = buildAcousticSyncedCharts(
+  CRADLE_STARLIGHT_SPEC,
+  { BSC: 1, ADV: 4, EXT: 7 },
+  9601,
+  'vocal_lyrical',
+  'slow_burn',
+  'center_square',
+  'center_timing',
+);
 const built0 = buildRecipeSyncedCharts(
   RECIPES[0],
   { BSC: 2, ADV: 5, EXT: 7 },
@@ -264,6 +437,7 @@ const built0 = buildRecipeSyncedCharts(
   'slide_bloom',
   'classic_wave',
   'bloom',
+  'orthogonal_slides',
 );
 const built1 = buildRecipeSyncedCharts(
   RECIPES[1],
@@ -272,6 +446,7 @@ const built1 = buildRecipeSyncedCharts(
   'groove_mixphrase',
   'hot_open',
   'full_row',
+  'mirror_pairs',
 );
 const built2 = buildRecipeSyncedCharts(
   RECIPES[2],
@@ -280,6 +455,7 @@ const built2 = buildRecipeSyncedCharts(
   'flower_symmetry',
   'slow_burn',
   'center_square',
+  'alternating_hands',
 );
 const built3 = buildRecipeSyncedCharts(
   RECIPES[3],
@@ -288,9 +464,38 @@ const built3 = buildRecipeSyncedCharts(
   'stream_xcross',
   'plateau',
   'four_corners',
+  'xcross_groove',
 );
 
 export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
+  {
+    recipe: CRADLE_STARLIGHT_RECIPE_META,
+    acousticSpec: CRADLE_STARLIGHT_SPEC,
+    meta: {
+      id: 'cradle-starlight',
+      title: '搖籃的星光',
+      artist: 'Acoustic Original',
+      bpm: 96,
+      durationMs: Math.round(
+        totalBarsOfAcousticSpec(CRADLE_STARLIGHT_SPEC) * 4 * (60000 / 96) + 1200,
+      ),
+      offsetMs: 0,
+      source: 'builtin',
+      focusType: 'vocal_lyrical',
+      arcType: 'slow_burn',
+      arcConfidence: 1,
+      entryMethod: 'center_timing',
+      structure: builtCradle.structure,
+      jacket: {
+        primary: '#ffd15c',
+        secondary: '#ff8a5b',
+        accent: '#00f0ff',
+        bg: '#141126',
+        motif: 'ripple',
+      },
+      charts: builtCradle.charts,
+    },
+  },
   {
     recipe: RECIPES[0],
     meta: {
@@ -304,6 +509,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
       focusType: 'slide_bloom',
       arcType: 'classic_wave',
       arcConfidence: 1,
+      entryMethod: 'orthogonal_slides',
       structure: built0.structure,
       jacketUrl: './assets/jackets/morning_ripple.jpg',
       jacket: {
@@ -329,6 +535,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
       focusType: 'groove_mixphrase',
       arcType: 'hot_open',
       arcConfidence: 1,
+      entryMethod: 'mirror_pairs',
       structure: built1.structure,
       jacketUrl: './assets/jackets/pastel_skyway.jpg',
       jacket: {
@@ -354,6 +561,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
       focusType: 'flower_symmetry',
       arcType: 'slow_burn',
       arcConfidence: 1,
+      entryMethod: 'alternating_hands',
       structure: built2.structure,
       jacketUrl: './assets/jackets/knit_prism.jpg',
       jacket: {
@@ -379,6 +587,7 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
       focusType: 'stream_xcross',
       arcType: 'plateau',
       arcConfidence: 1,
+      entryMethod: 'xcross_groove',
       structure: built3.structure,
       jacketUrl: './assets/jackets/radiant_overdrive.jpg',
       jacket: {
@@ -395,4 +604,8 @@ export const BUILT_IN_SONGS: BuiltInSongEntry[] = [
 
 export function getBuiltInRecipe(songId: string): SynthTrackRecipe | null {
   return BUILT_IN_SONGS.find((s) => s.meta.id === songId)?.recipe ?? null;
+}
+
+export function getBuiltInAcousticSpec(songId: string): AcousticTrackSpec | null {
+  return BUILT_IN_SONGS.find((s) => s.meta.id === songId)?.acousticSpec ?? null;
 }

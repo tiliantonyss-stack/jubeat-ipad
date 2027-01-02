@@ -28,6 +28,15 @@ export type ArcArchetype =
 
 export type SectionRole = 'PEAK' | 'GROOVE' | 'BREATHER' | 'RELEASE' | 'BODY';
 
+export type EntryTeachingMethod =
+  | 'center_timing'
+  | 'orthogonal_slides'
+  | 'mirror_pairs'
+  | 'alternating_hands'
+  | 'vertical_diagonal'
+  | 'xcross_groove'
+  | 'triples_quads_flow';
+
 export type SynthSectionRole =
   | 'intro'
   | 'verse'
@@ -91,6 +100,7 @@ export interface SongMeta {
   focusType?: ChartFocusType;
   arcType?: ArcArchetype;
   arcConfidence?: number;
+  entryMethod?: EntryTeachingMethod;
   structure?: StructureSummary;
   jacketUrl?: string;
   jacket: JacketPalette;

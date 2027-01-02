@@ -96,8 +96,8 @@ level=8
 });
 
 describe('built-in songs integrity & authentic multi-button patterns', () => {
-  it('ships 4 built-in songs with sorted valid BSC/ADV/EXT charts and ergonomic 2/3/4-button chords', () => {
-    expect(BUILT_IN_SONGS).toHaveLength(4);
+  it('ships 5 built-in songs with sorted valid BSC/ADV/EXT charts and ergonomic 2/3/4-button chords', () => {
+    expect(BUILT_IN_SONGS).toHaveLength(5);
     for (const entry of BUILT_IN_SONGS) {
       for (const diff of ['BSC', 'ADV', 'EXT'] as const) {
         const chart = entry.meta.charts[diff];
@@ -120,16 +120,23 @@ describe('built-in songs integrity & authentic multi-button patterns', () => {
         entry.meta.charts.ADV.notes.length,
       );
 
-      // Authentic Konami jubeat simultaneous press variety in EXT (2P, 3P, and 4P!)
       const extChords = summarizeChartChords(entry.meta.charts.EXT);
-      expect(extChords.double).toBeGreaterThan(10);
-      expect(extChords.triple).toBeGreaterThan(2);
-      expect(extChords.quad).toBeGreaterThan(2);
-
-      // ADV also includes 2P pairs and 3P chorus drops
       const advChords = summarizeChartChords(entry.meta.charts.ADV);
-      expect(advChords.double).toBeGreaterThan(5);
-      expect(advChords.triple).toBeGreaterThanOrEqual(2);
+
+      if (entry.meta.focusType === 'vocal_lyrical') {
+        // Lyrical ballads emphasize expressive singles & clean 2P accents
+        expect(extChords.double).toBeGreaterThan(5);
+        expect(advChords.double).toBeGreaterThan(2);
+      } else {
+        // Authentic simultaneous press variety in EXT (2P, 3P, and 4P!)
+        expect(extChords.double).toBeGreaterThan(10);
+        expect(extChords.triple).toBeGreaterThan(2);
+        expect(extChords.quad).toBeGreaterThan(2);
+
+        // ADV also includes 2P pairs and 3P chorus drops
+        expect(advChords.double).toBeGreaterThan(5);
+        expect(advChords.triple).toBeGreaterThanOrEqual(2);
+      }
     }
   });
 });

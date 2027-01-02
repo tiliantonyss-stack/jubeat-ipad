@@ -1,8 +1,9 @@
 import './styles/main.css';
 import type { Difficulty, MarkerSkin, PlayMode, PlayResult, SongMeta, UserSettings } from './types/game';
 import { AudioEngine, type PreviewAudioState } from './audio/audioEngine';
+import { renderAcousticTrack } from './audio/acousticTrackSynthesizer';
 import { renderSynthTrack } from './audio/trackSynthesizer';
-import { BUILT_IN_SONGS, getBuiltInRecipe } from './charts/builtInSongs';
+import { BUILT_IN_SONGS, getBuiltInAcousticSpec, getBuiltInRecipe } from './charts/builtInSongs';
 import { CURRENT_CHART_VERSION } from './charts/bundledTrackCatalog';
 import {
   applyResolvedPatternToMeta,
@@ -139,6 +140,11 @@ async function resolveAudioAsset(
   song: SongMeta,
 ): Promise<{ buffer: AudioBuffer; mediaUrl?: string }> {
   if (song.source === 'builtin') {
+    const acousticSpec = getBuiltInAcousticSpec(song.id);
+    if (acousticSpec) {
+      const buffer = await renderAcousticTrack(acousticSpec, audio.getContext());
+      return { buffer };
+    }
     const recipe = getBuiltInRecipe(song.id);
     if (!recipe) throw new Error(`Built-in synth recipe not found for "${song.id}".`);
     const buffer = await renderSynthTrack(recipe, audio.getSampleRate());
@@ -204,14 +210,15 @@ async function playSongPreview(song: SongMeta): Promise<void> {
       return;
     }
 
-    // Built-in synthesized track
+    // Built-in original track (acoustic or synth)
     await audio.unlock();
     const { buffer } = await resolveAudioAsset(song);
     if (reqId !== previewRequestId || activeGameplay || gameplayStarting) {
       if (reqId === previewRequestId) setDemoStatus(null, 'idle');
       return;
     }
-    const startSec = Math.min(Math.max(0, buffer.duration - 10), (12 * 4 * 60) / song.bpm);
+    const previewBar = song.id === 'cradle-starlight' ? 16 : 12;
+    const startSec = Math.min(Math.max(0, buffer.duration - 10), (previewBar * 4 * 60) / song.bpm);
     audio.playPreview(buffer, startSec, 10, undefined, buffer.duration);
   } catch {
     if (reqId === previewRequestId) {
@@ -566,9 +573,15 @@ async function bootstrap(): Promise<void> {
   }
   showSongSelect();
 
-  // Gently warm up the first built-in synth track so its demo & start are instant
+  // Gently warm up the first built-in track so its demo & start are instant
   window.setTimeout(() => {
-    const firstRecipe = getBuiltInRecipe(BUILT_IN_SONGS[0].meta.id);
+    const firstId = BUILT_IN_SONGS[0].meta.id;
+    const firstAcoustic = getBuiltInAcousticSpec(firstId);
+    if (firstAcoustic) {
+      void renderAcousticTrack(firstAcoustic, audio.getContext()).catch(() => undefined);
+      return;
+    }
+    const firstRecipe = getBuiltInRecipe(firstId);
     if (firstRecipe) {
       void renderSynthTrack(firstRecipe, audio.getSampleRate()).catch(() => undefined);
     }
